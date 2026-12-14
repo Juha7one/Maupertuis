@@ -1,7 +1,7 @@
 """Maupertuis FastAPI backend: basemaps, PxWeb (StatFin/Luke), geospatial analysis, file uploads, and presets."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -42,11 +42,11 @@ app.add_middleware(
 class PxWebQueryRequest(BaseModel):
     provider: str = "statfin"
     path: str = ""
-    customUrl: str | None = None
-    geoVar: str | None = None
+    customUrl: Optional[str] = None
+    geoVar: Optional[str] = None
     basemap: str = "finland_maakunnat"
-    selections: dict[str, list[str]] | None = None
-    rawQuery: dict[str, Any] | None = None
+    selections: Optional[dict[str, list[str]]] = None
+    rawQuery: Optional[dict[str, Any]] = None
 
 
 class BufferRequest(BaseModel):
@@ -121,7 +121,7 @@ async def api_pxweb_search(
 async def api_pxweb_metadata(
     provider: str = Query("statfin"),
     path: str = Query(""),
-    customUrl: str | None = Query(None),
+    customUrl: Optional[str] = Query(None),
 ) -> dict[str, Any]:
     try:
         return await get_pxweb_metadata(provider, path, customUrl)
@@ -236,7 +236,7 @@ async def api_spatial_radius(req: BufferRequest) -> dict[str, Any]:
 @app.post("/api/upload/parse")
 async def api_upload_parse(
     file: UploadFile = File(...),
-    basemap: str | None = Form(None),
+    basemap: Optional[str] = Form(None),
 ) -> dict[str, Any]:
     content = await file.read()
     try:
