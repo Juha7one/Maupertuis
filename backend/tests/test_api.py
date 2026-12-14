@@ -54,3 +54,17 @@ def test_metric_buffer_no_network():
     assert r.status_code == 200
     body = r.json()
     assert body["bufferGeojson"]["geometry"]["type"] == "Polygon"
+
+
+def test_connector_catalogs():
+    r1 = client.get("/api/uljas/products")
+    assert r1.status_code == 200
+    assert any(p["code"] == "0406" for p in r1.json())
+
+    r2 = client.get("/api/lipas/types")
+    assert r2.status_code == 200
+    assert any(t["code"] == 4110 for t in r2.json())
+
+    r3 = client.get("/api/prh/industries")
+    assert r3.status_code == 200
+    assert any(i["code"] == "11050" for i in r3.json())

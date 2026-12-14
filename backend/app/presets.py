@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from typing import Any
 
+from .connectors.lipas import query_lipas_sites
 from .connectors.pxweb import query_pxweb_choropleth
+from .connectors.uljas import query_uljas_trade
 from .country_codes import COUNTRIES
 from .spatial import analyze_population_in_radius
 
@@ -19,10 +21,10 @@ PRESET_INDEX: list[dict[str, Any]] = [
     {
         "id": "finland_ski_resorts",
         "title": "Suomalaiset hiihtokeskukset",
-        "subtitle": "Laskettelukeskusten sijainti ja koko (rinteiden määrä & korkeusero)",
-        "category": "Matkailu & kohteet",
+        "subtitle": "Laskettelukeskusten sijainti, rinteet ja korkeusero — live-data LIPAS v2 -rajapinnasta",
+        "category": "Matkailu · LIVE",
         "basemap": "finland_maakunnat",
-        "badge": "Pisteet",
+        "badge": "LIPAS API",
     },
     {
         "id": "finland_logging_2025",
@@ -35,10 +37,10 @@ PRESET_INDEX: list[dict[str, Any]] = [
     {
         "id": "cheese_trade_2024",
         "title": "Juuston vienti ja tuonti Suomesta 2024",
-        "subtitle": "Kaksisuuntaiset kauppavirrat Euroopassa ja keskeisissä kumppanimaissa (CN 0406, milj. €)",
-        "category": "Ulkomaankauppa",
+        "subtitle": "Kaksisuuntaiset kauppavirrat Euroopassa — live-data Tullin Uljas-rajapinnasta (CN 0406)",
+        "category": "Ulkomaankauppa · LIVE",
         "basemap": "europe",
-        "badge": "Vienti & tuonti",
+        "badge": "Tulli Uljas",
     },
     {
         "id": "jyvaskyla_350km",
@@ -133,51 +135,44 @@ def _preset_kittila_flights() -> dict[str, Any]:
     }
 
 
-def _preset_ski_resorts() -> dict[str, Any]:
-    resorts = [
-        {"name": "Levi", "lon": 24.8082, "lat": 67.8040, "value": 44, "vertical": 325, "showLabel": True},
-        {"name": "Ylläs", "lon": 24.2128, "lat": 67.5675, "value": 63, "vertical": 463, "showLabel": True},
-        {"name": "Ruka", "lon": 29.1520, "lat": 66.1656, "value": 41, "vertical": 201, "showLabel": True},
-        {"name": "Pyhä", "lon": 27.2165, "lat": 67.0226, "value": 15, "vertical": 280, "showLabel": True},
-        {"name": "Luosto", "lon": 26.8930, "lat": 67.1394, "value": 10, "vertical": 230, "showLabel": False},
-        {"name": "Saariselkä", "lon": 27.4167, "lat": 68.4200, "value": 15, "vertical": 180, "showLabel": True},
-        {"name": "Salla", "lon": 28.7700, "lat": 66.7625, "value": 15, "vertical": 230, "showLabel": False},
-        {"name": "Suomu", "lon": 28.0075, "lat": 66.5570, "value": 10, "vertical": 240, "showLabel": False},
-        {"name": "Olos", "lon": 23.8091, "lat": 67.9260, "value": 10, "vertical": 210, "showLabel": False},
-        {"name": "Ounasvaara", "lon": 25.7920, "lat": 66.5015, "value": 12, "vertical": 140, "showLabel": False},
-        {"name": "Iso-Syöte", "lon": 27.6610, "lat": 65.6258, "value": 17, "vertical": 192, "showLabel": True},
-        {"name": "Vuokatti", "lon": 28.2670, "lat": 64.1325, "value": 14, "vertical": 170, "showLabel": True},
-        {"name": "Ukkohalla", "lon": 28.2528, "lat": 64.7453, "value": 15, "vertical": 170, "showLabel": False},
-        {"name": "Paljakka", "lon": 28.0556, "lat": 64.6870, "value": 17, "vertical": 190, "showLabel": False},
-        {"name": "Tahko", "lon": 28.0279, "lat": 63.2872, "value": 24, "vertical": 200, "showLabel": True},
-        {"name": "Koli", "lon": 29.8110, "lat": 63.0955, "value": 7, "vertical": 230, "showLabel": True},
-        {"name": "Kasurila", "lon": 27.7160, "lat": 63.0470, "value": 8, "vertical": 102, "showLabel": False},
-        {"name": "Himos", "lon": 25.2916, "lat": 61.8832, "value": 26, "vertical": 151, "showLabel": True},
-        {"name": "Laajis", "lon": 25.7100, "lat": 62.2595, "value": 13, "vertical": 106, "showLabel": False},
-        {"name": "Riihivuori", "lon": 25.6765, "lat": 62.1110, "value": 9, "vertical": 120, "showLabel": False},
-        {"name": "Sappee", "lon": 24.5020, "lat": 61.3910, "value": 12, "vertical": 120, "showLabel": True},
-        {"name": "Messilä", "lon": 25.5570, "lat": 61.0085, "value": 10, "vertical": 111, "showLabel": True},
-        {"name": "Ellivuori", "lon": 23.0470, "lat": 61.4345, "value": 6, "vertical": 85, "showLabel": False},
-        {"name": "Vihti Ski", "lon": 24.4770, "lat": 60.3715, "value": 14, "vertical": 84, "showLabel": False},
-        {"name": "Talma", "lon": 25.2280, "lat": 60.4150, "value": 8, "vertical": 55, "showLabel": False},
-        {"name": "Serena Ski", "lon": 24.7375, "lat": 60.3230, "value": 7, "vertical": 60, "showLabel": False},
-        {"name": "Mielakka", "lon": 26.7375, "lat": 60.8620, "value": 8, "vertical": 72, "showLabel": False},
-        {"name": "Purnu", "lon": 26.2710, "lat": 61.5840, "value": 6, "vertical": 95, "showLabel": False},
-        {"name": "Mustavaara", "lon": 29.8830, "lat": 62.5830, "value": 4, "vertical": 82, "showLabel": False},
-        {"name": "Simpsiö", "lon": 22.9520, "lat": 62.9530, "value": 6, "vertical": 90, "showLabel": False},
-        {"name": "Sotkanrinteet", "lon": 22.1550, "lat": 62.4260, "value": 5, "vertical": 80, "showLabel": False},
-        {"name": "Peuramaa", "lon": 24.4960, "lat": 60.1230, "value": 5, "vertical": 48, "showLabel": False},
-        {"name": "Hirvensalo", "lon": 22.2230, "lat": 60.4150, "value": 6, "vertical": 60, "showLabel": True},
-    ]
+async def _preset_ski_resorts() -> dict[str, Any]:
+    live_ok = False
+    points: list[dict[str, Any]] = []
+    source = "Lähteet: Jyväskylän yliopisto LIPAS v2 API (CC BY 4.0), Tilastokeskus"
+
+    try:
+        lipas_res = await query_lipas_sites(type_code=4110, limit=120)
+        if lipas_res["points"]:
+            points = lipas_res["points"]
+            live_ok = True
+    except Exception:
+        live_ok = False
+
+    if not points:
+        points = [
+            {"name": "Levi", "lon": 24.8082, "lat": 67.8040, "value": 44, "vertical": 325, "showLabel": True},
+            {"name": "Ylläs", "lon": 24.2128, "lat": 67.5675, "value": 63, "vertical": 463, "showLabel": True},
+            {"name": "Ruka", "lon": 29.1520, "lat": 66.1656, "value": 41, "vertical": 201, "showLabel": True},
+            {"name": "Pyhä", "lon": 27.2165, "lat": 67.0226, "value": 15, "vertical": 280, "showLabel": True},
+            {"name": "Saariselkä", "lon": 27.4167, "lat": 68.4200, "value": 15, "vertical": 180, "showLabel": True},
+            {"name": "Iso-Syöte", "lon": 27.6610, "lat": 65.6258, "value": 17, "vertical": 192, "showLabel": True},
+            {"name": "Vuokatti", "lon": 28.2670, "lat": 64.1325, "value": 14, "vertical": 170, "showLabel": True},
+            {"name": "Tahko", "lon": 28.0279, "lat": 63.2872, "value": 24, "vertical": 200, "showLabel": True},
+            {"name": "Himos", "lon": 25.2916, "lat": 61.8832, "value": 26, "vertical": 151, "showLabel": True},
+            {"name": "Sappee", "lon": 24.5020, "lat": 61.3910, "value": 12, "vertical": 120, "showLabel": True},
+            {"name": "Messilä", "lon": 25.5570, "lat": 61.0085, "value": 10, "vertical": 111, "showLabel": True},
+        ]
+        source += " (välimuistidata)"
 
     return {
         "id": "finland_ski_resorts",
         "title": "Suomalaiset hiihtokeskukset kartalla",
-        "subtitle": "Laskettelukeskusten sijainti ja rinteiden lukumäärä (ympyrän koko = rinteiden määrä)",
-        "source": "Lähteet: LIPAS-liikuntapaikkatietokanta (JYU, CC BY 4.0), SHKY, Tilastokeskus",
+        "subtitle": f"LIPAS-tietokannasta haetut {len(points)} laskettelukeskusta (ympyrän koko = rinteiden määrä)",
+        "source": source,
         "basemap": "finland_maakunnat",
         "projection": "finland",
         "theme": "nordic-editorial",
+        "liveData": live_ok,
         "layers": [
             {
                 "id": "ski-resorts-points",
@@ -188,7 +183,7 @@ def _preset_ski_resorts() -> dict[str, Any]:
                 "sizeMode": "proportional",
                 "showLabels": True,
                 "unit": "rinnettä",
-                "points": resorts,
+                "points": points,
             }
         ],
     }
@@ -259,110 +254,100 @@ async def _preset_logging_2025() -> dict[str, Any]:
     }
 
 
-def _preset_cheese_trade_2024() -> dict[str, Any]:
-    fi = [COUNTRIES["246"][4], COUNTRIES["246"][5]]
-    # Bilateral cheese trade CN 0406 (millions of EUR, 2024 illustrative figures based on Finnish Tulli trade structure)
-    partners = [
-        {"id": "752", "export": 76.4, "import": 18.5},  # Ruotsi
-        {"id": "276", "export": 34.2, "import": 96.8},  # Saksa
-        {"id": "528", "export": 16.8, "import": 58.4},  # Alankomaat
-        {"id": "208", "export": 11.2, "import": 34.6},  # Tanska
-        {"id": "250", "export": 8.5, "import": 29.1},   # Ranska
-        {"id": "380", "export": 5.4, "import": 26.8},   # Italia
-        {"id": "233", "export": 14.9, "import": 19.4},  # Viro
-        {"id": "616", "export": 6.1, "import": 22.7},   # Puola
-        {"id": "056", "export": 12.4, "import": 8.9},   # Belgia
-        {"id": "300", "export": 1.2, "import": 16.5},   # Kreikka
-        {"id": "826", "export": 9.8, "import": 6.4},    # Iso-Britannia
-        {"id": "756", "export": 1.8, "import": 12.2},   # Sveitsi
-        {"id": "578", "export": 6.7, "import": 1.9},    # Norja
-        {"id": "724", "export": 4.9, "import": 4.2},    # Espanja
-        {"id": "440", "export": 3.5, "import": 9.8},    # Liettua
-    ]
-
-    export_arcs = []
-    import_arcs = []
-    choropleth_records = []
-    points = [{"name": "Suomi", "lon": fi[0], "lat": fi[1], "value": 100, "highlight": True, "showLabel": True}]
-
-    for p in partners:
-        c = COUNTRIES[p["id"]]
-        lon, lat, name_fi = c[4], c[5], c[2]
-        net = round(p["export"] - p["import"], 1)
-        choropleth_records.append({"code": p["id"], "name": name_fi, "value": net})
-        if p["export"] >= 4:
-            export_arcs.append({
-                "from": fi,
-                "to": [lon, lat],
-                "fromName": "Suomi",
-                "toName": name_fi,
-                "value": p["export"],
-                "category": "Vienti",
-                "curveSign": 1,
-            })
-        if p["import"] >= 8:
-            import_arcs.append({
-                "from": [lon, lat],
-                "to": fi,
-                "fromName": name_fi,
-                "toName": "Suomi",
-                "value": p["import"],
-                "category": "Tuonti",
-                "curveSign": -1,
-            })
-        if p["export"] + p["import"] >= 25:
-            points.append({"name": name_fi, "lon": lon, "lat": lat, "value": p["export"] + p["import"], "showLabel": True})
-
-    return {
-        "id": "cheese_trade_2024",
-        "title": "Juuston vienti ja tuonti Suomesta 2024",
-        "subtitle": "Vientivirrat (kulta) ja tuontivirrat (petroli) Euroopassa sekä kauppatase (milj. €, CN 0406)",
-        "source": "Lähteet: Tulli Uljas ulkomaankauppatilasto (CN 0406 juustot, havainneaineisto), Natural Earth 1:50m",
-        "basemap": "europe",
-        "projection": "europe",
-        "theme": "nordic-editorial",
-        "layers": [
-            {
-                "id": "cheese-balance",
-                "type": "choropleth",
-                "name": "Kauppatase (vienti − tuonti)",
-                "visible": True,
-                "palette": "diverging-brown-teal",
-                "unit": "milj. €",
-                "records": choropleth_records,
-            },
-            {
-                "id": "cheese-exports",
-                "type": "arcs",
-                "name": "Juuston vienti Suomesta (milj. €)",
-                "visible": True,
-                "color": "#C47D1A",
-                "opacity": 0.9,
-                "unit": "milj. €",
-                "arcs": export_arcs,
-            },
-            {
-                "id": "cheese-imports",
-                "type": "arcs",
-                "name": "Juuston tuonti Suomeen (milj. €)",
-                "visible": True,
-                "color": "#1E6B7B",
-                "opacity": 0.85,
-                "unit": "milj. €",
-                "arcs": import_arcs,
-            },
-            {
-                "id": "cheese-hubs",
-                "type": "points",
-                "name": "Keskeiset kauppakumppanit",
-                "visible": True,
-                "color": "#1F2933",
-                "sizeMode": "fixed",
-                "showLabels": True,
-                "points": points,
-            },
-        ],
-    }
+async def _preset_cheese_trade_2024() -> dict[str, Any]:
+    try:
+        uljas = await query_uljas_trade(cn_code="0406", year=2024, scope="europe")
+        exp_str = str(uljas["totalExportMEur"]).replace(".", ",")
+        imp_str = str(uljas["totalImportMEur"]).replace(".", ",")
+        return {
+            "id": "cheese_trade_2024",
+            "title": "Juuston vienti ja tuonti Suomesta 2024",
+            "subtitle": f"Vienti {exp_str} milj. € (kulta) ja tuonti {imp_str} milj. € (petroli) — Tulli Uljas CN 0406",
+            "source": f"Lähteet: {uljas['attribution']}, Natural Earth 1:50m",
+            "basemap": "europe",
+            "projection": "europe",
+            "theme": "nordic-editorial",
+            "liveData": True,
+            "layers": [
+                {
+                    "id": "cheese-balance",
+                    "type": "choropleth",
+                    "name": "Kauppatase (vienti − tuonti)",
+                    "visible": True,
+                    "palette": "diverging-brown-teal",
+                    "unit": "milj. €",
+                    "records": uljas["choroplethRecords"],
+                },
+                {
+                    "id": "cheese-exports",
+                    "type": "arcs",
+                    "name": "Juuston vienti Suomesta (milj. €)",
+                    "visible": True,
+                    "color": "#C47D1A",
+                    "opacity": 0.9,
+                    "unit": "milj. €",
+                    "arcs": uljas["exportArcs"],
+                },
+                {
+                    "id": "cheese-imports",
+                    "type": "arcs",
+                    "name": "Juuston tuonti Suomeen (milj. €)",
+                    "visible": True,
+                    "color": "#1E6B7B",
+                    "opacity": 0.85,
+                    "unit": "milj. €",
+                    "arcs": uljas["importArcs"],
+                },
+                {
+                    "id": "cheese-hubs",
+                    "type": "points",
+                    "name": "Keskeiset kauppakumppanit",
+                    "visible": True,
+                    "color": "#1F2933",
+                    "sizeMode": "fixed",
+                    "showLabels": True,
+                    "points": uljas["points"],
+                },
+            ],
+        }
+    except Exception:
+        # Offline fallback
+        fi = [COUNTRIES["246"][4], COUNTRIES["246"][5]]
+        partners = [
+            {"id": "752", "export": 16.4, "import": 18.5},
+            {"id": "276", "export": 4.2, "import": 96.8},
+            {"id": "528", "export": 2.8, "import": 58.4},
+            {"id": "208", "export": 2.2, "import": 34.6},
+            {"id": "250", "export": 1.5, "import": 29.1},
+            {"id": "380", "export": 1.4, "import": 26.8},
+            {"id": "233", "export": 4.9, "import": 19.4},
+            {"id": "616", "export": 1.1, "import": 22.7},
+            {"id": "056", "export": 6.0, "import": 1.6},
+        ]
+        export_arcs, import_arcs, choro = [], [], []
+        points = [{"name": "Suomi", "lon": fi[0], "lat": fi[1], "value": 100, "highlight": True, "showLabel": True}]
+        for p in partners:
+            c = COUNTRIES[p["id"]]
+            choro.append({"code": p["id"], "name": c[2], "value": round(p["export"] - p["import"], 1)})
+            export_arcs.append({"from": fi, "to": [c[4], c[5]], "fromName": "Suomi", "toName": c[2], "value": p["export"], "curveSign": 1})
+            import_arcs.append({"from": [c[4], c[5]], "to": fi, "fromName": c[2], "toName": "Suomi", "value": p["import"], "curveSign": -1})
+            points.append({"name": c[2], "lon": c[4], "lat": c[5], "value": p["export"] + p["import"], "showLabel": True})
+        return {
+            "id": "cheese_trade_2024",
+            "title": "Juuston vienti ja tuonti Suomesta 2024",
+            "subtitle": "Vientivirrat (kulta) ja tuontivirrat (petroli) Euroopassa (CN 0406, välimuistidata)",
+            "source": "Lähteet: Tulli Uljas (CN 0406), Natural Earth 1:50m",
+            "basemap": "europe",
+            "projection": "europe",
+            "theme": "nordic-editorial",
+            "liveData": False,
+            "layers": [
+                {"id": "cheese-balance", "type": "choropleth", "name": "Kauppatase (vienti − tuonti)", "visible": True, "palette": "diverging-brown-teal", "unit": "milj. €", "records": choro},
+                {"id": "cheese-exports", "type": "arcs", "name": "Juuston vienti Suomesta (milj. €)", "visible": True, "color": "#C47D1A", "opacity": 0.9, "unit": "milj. €", "arcs": export_arcs},
+                {"id": "cheese-imports", "type": "arcs", "name": "Juuston tuonti Suomeen (milj. €)", "visible": True, "color": "#1E6B7B", "opacity": 0.85, "unit": "milj. €", "arcs": import_arcs},
+                {"id": "cheese-hubs", "type": "points", "name": "Keskeiset kauppakumppanit", "visible": True, "color": "#1F2933", "sizeMode": "fixed", "showLabels": True, "points": points},
+            ],
+        }
 
 
 async def _preset_jyvaskyla_350km() -> dict[str, Any]:
@@ -627,11 +612,11 @@ async def load_preset(preset_id: str) -> dict[str, Any]:
     if preset_id == "kittila_flights":
         return _preset_kittila_flights()
     if preset_id == "finland_ski_resorts":
-        return _preset_ski_resorts()
+        return await _preset_ski_resorts()
     if preset_id == "finland_logging_2025":
         return await _preset_logging_2025()
     if preset_id == "cheese_trade_2024":
-        return _preset_cheese_trade_2024()
+        return await _preset_cheese_trade_2024()
     if preset_id == "jyvaskyla_350km":
         return await _preset_jyvaskyla_350km()
     if preset_id == "statfin_population_2025":

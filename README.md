@@ -8,13 +8,17 @@ Karttapohjainen infograafistudio selkeiden, painolaatuisten karttojen luomiseen 
 - **Sisäänrakennetut karttapohjat:** Suomi maakunnat (19) ja kunnat (308) Tilastokeskuksen WFS-rajapinnasta (CC BY 4.0) sekä Eurooppa (1:50m) ja Maailma (1:110m) Natural Earthista.
 - **Suomalaiset avoimen datan liittimet:**
   - **Tilastokeskus (StatFin / `stat.fi`) & Luonnonvarakeskus (Luke) PxWeb-haku:** vapaasanahaku, suora URL-tuonti ja automaattinen aluekoodien yhdistäminen.
-  - **Paikkatietoanalyysi (GeoPandas / Shapely / PyProj):** metrimittainen sädevyöhyke + live-väestölaskenta Tilastokeskuksen 5×5 km väestöruutuaineistosta (`geo.stat.fi` WFS).
+  - **Tulli Uljas API:** minkä tahansa tuotteen (CN-tullinimike, esim. `0406` juusto, `4407` sahatavara, `0901` kahvi) vienti ja tuonti maittain Euroopassa tai maailmassa.
+  - **LIPAS v2 API (JYU):** live-haku Suomen liikunta- ja ulkoilupaikoista (84 laskettelukeskusta, uimahallit, jäähallit, golfkentät, laavut jne.).
+  - **PRH / YTJ Avoin data v3:** yrityshaku toimialan (TOL), nimen tai kunnan mukaan kuntavärityksenä tai kuplakarttana.
+  - **Paikkatietoanalyysi (GeoPandas / Shapely / PyProj + OSM Nominatim):** hae mikä tahansa suomalainen paikkakunta, piirrä metrimittainen säde ja laske väestö Tilastokeskuksen 5×5 km väestöruuduista (`geo.stat.fi` WFS).
   - **Omat tiedostot:** CSV, Excel (`.xlsx`) ja GeoJSON automaattisella aluetunnistuksella.
+- **Väriteemat & muotoilu:** 6 esivalittua kartografista väriteemaa (*Pohjoismainen toimitus*, *Skandinaavinen minimalisti*, *Metsä & Kanto*, *Terrakotta & Hiekka*, *Tumma esitys*, *Painokelpoinen MV*), teeman automaattinen kerrosharmonisointi, omat pohjavärivalitsimet (tausta, meri, maa, rajat, teksti, korostus) sekä 8 palettia + oma 2-värinen liukuväri.
 - **Valmiit esimerkkikartat:**
   1. Suorat lennot Euroopan kaupungeista Kittilään
-  2. Suomalaiset hiihtokeskukset kartalla
+  2. Suomalaiset hiihtokeskukset kartalla (LIVE LIPAS v2)
   3. Metsänhakkuu Suomessa 2025 (LIVE Luke PxWeb)
-  4. Juuston vienti ja tuonti Suomesta 2024
+  4. Juuston vienti ja tuonti Suomesta 2024 (LIVE Tulli Uljas CN 0406)
   5. Väestö 350 km etäisyydellä Jyväskylästä + maantie-, rata-, vesi- ja lentoyhteydet (LIVE Tilastokeskus WFS)
   6. Suomen kuntien väkiluku 2025 (LIVE StatFin PxWeb)
 - **Vienti:** Kerroksellinen **SVG**, 2× **PNG**, vektoripohjainen **PDF** sekä tallennettava projektitiedosto (`.maupertuis.json`).

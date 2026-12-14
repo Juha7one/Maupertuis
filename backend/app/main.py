@@ -8,6 +8,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from .basemaps import list_basemaps, load_basemap_topojson
+from .connectors.geocoder import geocode_place
+from .connectors.lipas import LIPAS_PRESET_TYPES, query_lipas_sites
+from .connectors.prh import POPULAR_TOL_CODES, search_prh_companies
 from .connectors.pxweb import (
     CURATED_PXWEB_TABLES,
     PROVIDERS,
@@ -16,14 +19,15 @@ from .connectors.pxweb import (
     query_pxweb_choropleth,
     search_pxweb,
 )
+from .connectors.uljas import CURATED_CN4_PRODUCTS, query_uljas_trade
 from .presets import PRESET_INDEX, load_preset
 from .spatial import analyze_population_in_radius, compute_metric_buffer_geojson
 from .upload import parse_uploaded_file
 
 app = FastAPI(
     title="Maupertuis API",
-    description="Kartta-infograafien taustapalvelu: karttapohjat, StatFin/Luke PxWeb, paikkatietoanalyysi ja tiedostotuonti.",
-    version="0.1.0",
+    description="Kartta-infograafien taustapalvelu: karttapohjat, StatFin/Luke PxWeb, Tulli Uljas, LIPAS, PRH/YTJ, paikkatietoanalyysi ja tiedostotuonti.",
+    version="0.2.0",
 )
 
 app.add_middleware(
@@ -139,6 +143,78 @@ async def api_pxweb_query(req: PxWebQueryRequest) -> dict[str, Any]:
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"PxWeb-kysely epäonnistui: {exc}") from exc
+
+
+@app.get("/api/uljas/products")
+async def api_uljas_products() -> list[dict[str, str]]:
+    return CURATED_CN4_PRODUCTS
+
+
+@app.get("/api/uljas/trade")
+async def api_uljas_trade(
+    cn: str = Query("0406"),
+    year: int = Query(2024),
+    scope: str = Query("europe"),
+) -> dict[str, Any]:
+    try:
+        return await query_uljas_trade(cn_code=cn, year=year, scope=scope)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Tulli Uljas -kysely epäonnistui: {exc}") from exc
+
+
+@app.get("/api/lipas/types")
+async def api_lipas_types() -> list[dict[str, Any]]:
+    return LIPAS_PRESET_TYPES
+
+
+@app.get("/api/lipas/sites")
+async def api_lipas_sites(
+    typeCode: int = Query(4110),
+    q: str = Query(""),
+    limit: int = Query(120),
+) -> dict[str, Any]:
+    try:
+        return await query_lipas_sites(type_code=typeCode, search=q, limit=min(limit, 200))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"LIPAS-kysely epäonnistui: {exc}") from exc
+
+
+@app.get("/api/prh/industries")
+async def api_prh_industries() -> list[dict[str, str]]:
+    return POPULAR_TOL_CODES
+
+
+@app.get("/api/prh/companies")
+async def api_prh_companies(
+    name: str = Query(""),
+    location: str = Query(""),
+    tol: str = Query(""),
+    form: str = Query(""),
+) -> dict[str, Any]:
+    try:
+        return await search_prh_companies(
+            name=name,
+            location=location,
+            main_business_line=tol,
+            company_form=form,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"PRH/YTJ-kysely epäonnistui: {exc}") from exc
+
+
+@app.get("/api/geocode")
+async def api_geocode(
+    q: str = Query(""),
+    country: str = Query("fi"),
+) -> list[dict[str, Any]]:
+    try:
+        return await geocode_place(query=q, country_codes=country)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Paikkahaku epäonnistui: {exc}") from exc
 
 
 @app.post("/api/spatial/radius-analysis")

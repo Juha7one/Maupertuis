@@ -28,6 +28,7 @@ export const api = {
   listPresets: () => jsonFetch<PresetSummary[]>('/api/presets'),
   loadPreset: (id: string) => jsonFetch<MapProject>(`/api/presets/${id}`),
 
+  // StatFin & Luke PxWeb
   searchPxWeb: (provider: 'statfin' | 'luke', q: string) =>
     jsonFetch<PxWebItem[]>(`/api/pxweb/search?provider=${encodeURIComponent(provider)}&q=${encodeURIComponent(q)}`),
 
@@ -63,6 +64,64 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  // Tulli Uljas international trade
+  listUljasProducts: () => jsonFetch<{ code: string; name: string }[]>('/api/uljas/products'),
+  queryUljasTrade: (cn: string, year: number, scope: 'europe' | 'world') =>
+    jsonFetch<{
+      cnCode: string;
+      productLabel: string;
+      year: number;
+      scope: 'europe' | 'world';
+      totalExportMEur: number;
+      totalImportMEur: number;
+      partnerCount: number;
+      choroplethRecords: { code: string; name: string; value: number }[];
+      exportArcs: any[];
+      importArcs: any[];
+      points: any[];
+      attribution: string;
+    }>(`/api/uljas/trade?cn=${encodeURIComponent(cn)}&year=${year}&scope=${scope}`),
+
+  // LIPAS v2 Finnish sports & recreation
+  listLipasTypes: () => jsonFetch<{ code: number; name: string; unit: string }[]>('/api/lipas/types'),
+  queryLipasSites: (typeCode: number, q = '') =>
+    jsonFetch<{
+      typeCode: number;
+      typeName: string;
+      unit: string;
+      sizeMode: 'proportional' | 'fixed';
+      count: number;
+      points: any[];
+      attribution: string;
+    }>(`/api/lipas/sites?typeCode=${typeCode}&q=${encodeURIComponent(q)}`),
+
+  // PRH / YTJ v3 Finnish companies
+  listPrhIndustries: () => jsonFetch<{ code: string; name: string }[]>('/api/prh/industries'),
+  searchPrhCompanies: (params: { name?: string; location?: string; tol?: string; form?: string }) => {
+    const sp = new URLSearchParams();
+    if (params.name) sp.set('name', params.name);
+    if (params.location) sp.set('location', params.location);
+    if (params.tol) sp.set('tol', params.tol);
+    if (params.form) sp.set('form', params.form);
+    return jsonFetch<{
+      queryLabel: string;
+      totalResults: number;
+      sampledCount: number;
+      matchedMunicipalities: number;
+      choroplethRecords: { code: string; name: string; value: number }[];
+      points: any[];
+      sampleCompanies: { name: string; businessId: string; city: string }[];
+      attribution: string;
+    }>(`/api/prh/companies?${sp.toString()}`);
+  },
+
+  // OSM Nominatim geocoding
+  geocode: (q: string, country = 'fi') =>
+    jsonFetch<{ name: string; displayName: string; lon: number; lat: number }[]>(
+      `/api/geocode?q=${encodeURIComponent(q)}&country=${encodeURIComponent(country)}`
+    ),
+
+  // Spatial radius + population grid
   radiusAnalysis: (payload: {
     lon: number;
     lat: number;
@@ -88,6 +147,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  // File upload
   uploadFile: async (file: File, basemap?: BasemapId) => {
     const form = new FormData();
     form.append('file', file);

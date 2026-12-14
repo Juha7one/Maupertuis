@@ -1,20 +1,32 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Building2,
   Compass,
   Database,
   Eye,
   EyeOff,
   FileUp,
+  Globe2,
   Layers,
   MapPin,
+  Mountain,
+  Palette,
+  RotateCcw,
   Search,
   Sparkles,
   Trash2,
 } from 'lucide-react';
 import { api } from '../api';
-import { MAP_THEMES, PALETTES } from '../themes';
+import {
+  harmonizeLayersWithTheme,
+  MAP_THEMES,
+  PALETTES,
+  QUICK_SWATCHES,
+  resolveTheme,
+} from '../themes';
 import type {
   BasemapId,
+  CustomThemeColors,
   MapLayer,
   MapProject,
   PaletteId,
@@ -46,6 +58,8 @@ const FINNISH_CITIES = [
   { name: 'Rovaniemi', lon: 25.7294, lat: 66.5039 },
 ];
 
+type DataSourceSubtab = 'pxweb' | 'uljas' | 'lipas' | 'prh' | 'spatial';
+
 export const Sidebar: React.FC<SidebarProps> = ({
   project,
   presets,
@@ -58,6 +72,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onNotify,
 }) => {
   const [tab, setTab] = useState<'presets' | 'data' | 'style'>('presets');
+  const [dataSource, setDataSource] = useState<DataSourceSubtab>('pxweb');
 
   // PxWeb explorer state
   const [provider, setProvider] = useState<'statfin' | 'luke'>('statfin');
@@ -70,21 +85,54 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [pxSelections, setPxSelections] = useState<Record<string, string>>({});
   const [pxTargetBasemap, setPxTargetBasemap] = useState<BasemapId>('finland_kunnat');
 
-  // Radius analysis state
+  // Tulli Uljas state
+  const [uljasProducts, setUljasProducts] = useState<{ code: string; name: string }[]>([]);
+  const [uljasCn, setUljasCn] = useState('0406');
+  const [uljasYear, setUljasYear] = useState(2024);
+  const [uljasScope, setUljasScope] = useState<'europe' | 'world'>('europe');
+  const [uljasLoading, setUljasLoading] = useState(false);
+
+  // LIPAS state
+  const [lipasTypes, setLipasTypes] = useState<{ code: number; name: string; unit: string }[]>([]);
+  const [lipasTypeCode, setLipasTypeCode] = useState(4110);
+  const [lipasQuery, setLipasQuery] = useState('');
+  const [lipasLoading, setLipasLoading] = useState(false);
+
+  // PRH / YTJ state
+  const [prhIndustries, setPrhIndustries] = useState<{ code: string; name: string }[]>([]);
+  const [prhName, setPrhName] = useState('');
+  const [prhTol, setPrhTol] = useState('11050');
+  const [prhLocation, setPrhLocation] = useState('');
+  const [prhMode, setPrhMode] = useState<'choropleth' | 'points'>('choropleth');
+  const [prhLoading, setPrhLoading] = useState(false);
+
+  // Radius + geocoder + upload state
   const [radiusCity, setRadiusCity] = useState('Jyväskylä');
   const [radiusLon, setRadiusLon] = useState(25.7473);
   const [radiusLat, setRadiusLat] = useState(62.2426);
   const [radiusKm, setRadiusKm] = useState(350);
   const [radiusRunning, setRadiusRunning] = useState(false);
-
-  // Upload state
+  const [placeSearch, setPlaceSearch] = useState('');
+  const [geocoding, setGeocoding] = useState(false);
   const [uploading, setUploading] = useState(false);
 
+  // Color theme harmonization toggle
+  const [harmonizeOnTheme, setHarmonizeOnTheme] = useState(true);
+
   useEffect(() => {
-    if (tab === 'data' && pxResults.length === 0) {
+    if (tab === 'data' && dataSource === 'pxweb' && pxResults.length === 0) {
       handlePxSearch('');
     }
-  }, [tab, provider]);
+    if (tab === 'data' && dataSource === 'uljas' && uljasProducts.length === 0) {
+      api.listUljasProducts().then(setUljasProducts).catch(() => {});
+    }
+    if (tab === 'data' && dataSource === 'lipas' && lipasTypes.length === 0) {
+      api.listLipasTypes().then(setLipasTypes).catch(() => {});
+    }
+    if (tab === 'data' && dataSource === 'prh' && prhIndustries.length === 0) {
+      api.listPrhIndustries().then(setPrhIndustries).catch(() => {});
+    }
+  }, [tab, dataSource, provider]);
 
   const handlePxSearch = async (queryOverride?: string) => {
     setPxLoading(true);
@@ -160,7 +208,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       });
 
       if (res.matchedCount === 0) {
-        onNotify('Yhtään aluetta ei voitu yhdistää valittuun karttapohjaan. Kokeile toista karttapohjaa.', true);
+        onNotify('Yhtään aluetta ei voitu yhdistää valittuun karttapohjaan.', true);
         return;
       }
 
@@ -182,11 +230,195 @@ export const Sidebar: React.FC<SidebarProps> = ({
         projection: pxTargetBasemap.startsWith('finland') ? 'finland' : 'europe',
         analysisSummary: null,
       });
-      onNotify(`Tuotu ${res.matchedCount} aluetta kartalle (${provider === 'luke' ? 'Luke' : 'StatFin'}).`);
+      onNotify(`Tuotu ${res.matchedCount} aluetta (${provider === 'luke' ? 'Luke' : 'StatFin'}).`);
     } catch (err: any) {
       onNotify(`Aineiston haku epäonnistui: ${err.message}`, true);
     } finally {
       setPxLoading(false);
+    }
+  };
+
+  const handleUljasFetch = async () => {
+    setUljasLoading(true);
+    try {
+      const res = await api.queryUljasTrade(uljasCn, uljasYear, uljasScope);
+      const expStr = String(res.totalExportMEur).replace('.', ',');
+      const impStr = String(res.totalImportMEur).replace('.', ',');
+      const bm: BasemapId = uljasScope === 'world' ? 'world' : 'europe';
+
+      onUpdateProject({
+        id: `uljas-${res.cnCode}-${res.year}`,
+        title: `${res.productLabel} — vienti ja tuonti ${res.year}`,
+        subtitle: `Vienti ${expStr} milj. € (kulta) ja tuonti ${impStr} milj. € (petroli) — Tulli Uljas`,
+        source: `Lähteet: ${res.attribution}, Natural Earth`,
+        basemap: bm,
+        projection: uljasScope === 'world' ? 'equalEarth' : 'europe',
+        analysisSummary: null,
+        layers: [
+          {
+            id: `uljas-bal-${Date.now()}`,
+            type: 'choropleth',
+            name: 'Kauppatase (vienti − tuonti)',
+            visible: true,
+            palette: 'diverging-brown-teal',
+            unit: 'milj. €',
+            records: res.choroplethRecords,
+          },
+          {
+            id: `uljas-exp-${Date.now()}`,
+            type: 'arcs',
+            name: 'Vienti Suomesta (milj. €)',
+            visible: true,
+            color: '#C47D1A',
+            opacity: 0.9,
+            unit: 'milj. €',
+            arcs: res.exportArcs,
+          },
+          {
+            id: `uljas-imp-${Date.now()}`,
+            type: 'arcs',
+            name: 'Tuonti Suomeen (milj. €)',
+            visible: true,
+            color: '#1E6B7B',
+            opacity: 0.85,
+            unit: 'milj. €',
+            arcs: res.importArcs,
+          },
+          {
+            id: `uljas-pts-${Date.now()}`,
+            type: 'points',
+            name: 'Keskeiset kauppakumppanit',
+            visible: true,
+            color: '#1F2933',
+            sizeMode: 'fixed',
+            showLabels: true,
+            points: res.points,
+          },
+        ],
+      });
+      onNotify(`Tulli Uljas: CN ${res.cnCode} (${res.year}) ladattu (${res.partnerCount} maata).`);
+    } catch (err: any) {
+      onNotify(`Uljas-haku epäonnistui: ${err.message}`, true);
+    } finally {
+      setUljasLoading(false);
+    }
+  };
+
+  const handleLipasFetch = async () => {
+    setLipasLoading(true);
+    try {
+      const res = await api.queryLipasSites(lipasTypeCode, lipasQuery);
+      if (res.count === 0) {
+        onNotify('LIPAS-haulla ei löytynyt kohteita.', true);
+        return;
+      }
+      const layer: MapLayer = {
+        id: `lipas-${lipasTypeCode}-${Date.now()}`,
+        type: 'points',
+        name: `${res.typeName} (${res.count})`,
+        visible: true,
+        color: resolveTheme(project.theme, project.customColors).accent,
+        sizeMode: res.sizeMode,
+        showLabels: true,
+        unit: res.unit,
+        points: res.points,
+      };
+      onUpdateProject({
+        id: `lipas-${lipasTypeCode}`,
+        title: `${res.typeName} Suomessa`,
+        subtitle: `LIPAS-tietokannasta haetut ${res.count} aktiivista kohdetta${lipasQuery ? ` (haku: "${lipasQuery}")` : ''}`,
+        source: `Lähteet: ${res.attribution}, Tilastokeskus`,
+        basemap: project.basemap.startsWith('finland') ? project.basemap : 'finland_maakunnat',
+        projection: 'finland',
+        analysisSummary: null,
+        layers: [layer],
+      });
+      onNotify(`LIPAS: tuotu ${res.count} kohdetta kartalle.`);
+    } catch (err: any) {
+      onNotify(`LIPAS-haku epäonnistui: ${err.message}`, true);
+    } finally {
+      setLipasLoading(false);
+    }
+  };
+
+  const handlePrhFetch = async () => {
+    setPrhLoading(true);
+    try {
+      const res = await api.searchPrhCompanies({
+        name: prhName,
+        location: prhLocation,
+        tol: prhName.trim() ? '' : prhTol,
+      });
+      if (res.matchedMunicipalities === 0) {
+        onNotify('PRH/YTJ-haulla ei löytynyt suomalaisiin kuntiin kohdistuvia yrityksiä.', true);
+        return;
+      }
+
+      const layers: MapLayer[] =
+        prhMode === 'choropleth'
+          ? [
+              {
+                id: `prh-choro-${Date.now()}`,
+                type: 'choropleth',
+                name: `Yritykset kunnittain (${res.queryLabel})`,
+                visible: true,
+                palette: 'terracotta',
+                scaleType: res.matchedMunicipalities > 25 ? 'log' : 'linear',
+                unit: 'yritystä',
+                records: res.choroplethRecords,
+              },
+            ]
+          : [
+              {
+                id: `prh-pts-${Date.now()}`,
+                type: 'points',
+                name: `Yrityskeskittymät (${res.queryLabel})`,
+                visible: true,
+                color: '#C45A32',
+                sizeMode: 'proportional',
+                showLabels: true,
+                unit: 'yritystä',
+                points: res.points,
+              },
+            ];
+
+      onUpdateProject({
+        id: `prh-${Date.now()}`,
+        title: `Yritykset Suomessa — ${res.queryLabel}`,
+        subtitle: `PRH/YTJ: yhteensä ${res.totalResults.toLocaleString('fi-FI')} yritystä (kartalla ${res.sampledCount} yrityksen otos, ${res.matchedMunicipalities} kuntaa)`,
+        source: `Lähteet: ${res.attribution}, Tilastokeskus`,
+        basemap: 'finland_kunnat',
+        projection: 'finland',
+        analysisSummary: null,
+        layers,
+      });
+      onNotify(`PRH/YTJ: ${res.sampledCount} yritystä yhdistetty ${res.matchedMunicipalities} kuntaan.`);
+    } catch (err: any) {
+      onNotify(`PRH-haku epäonnistui: ${err.message}`, true);
+    } finally {
+      setPrhLoading(false);
+    }
+  };
+
+  const handleGeocodePlace = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!placeSearch.trim()) return;
+    setGeocoding(true);
+    try {
+      const hits = await api.geocode(placeSearch, 'fi');
+      if (hits.length === 0) {
+        onNotify(`Paikkaa "${placeSearch}" ei löytynyt.`, true);
+        return;
+      }
+      const first = hits[0];
+      setRadiusCity(first.name);
+      setRadiusLon(first.lon);
+      setRadiusLat(first.lat);
+      onNotify(`Valittu keskipiste: ${first.name} (${first.lat.toFixed(2)}°N, ${first.lon.toFixed(2)}°E).`);
+    } catch (err: any) {
+      onNotify(`Paikkahaku epäonnistui: ${err.message}`, true);
+    } finally {
+      setGeocoding(false);
     }
   };
 
@@ -202,7 +434,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       });
 
       const popText = res.populationInside
-        ? `${res.populationInside.toLocaleString('fi-FI')} asukasta (${res.sharePercent} % Suomesta)`
+        ? `${res.populationInside.toLocaleString('fi-FI')} asukasta (${String(res.sharePercent).replace('.', ',')} % Suomesta)`
         : `${radiusKm} km säteellä`;
 
       const bufferLayer: MapLayer = {
@@ -239,7 +471,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
         points: [{ name: radiusCity, lon: radiusLon, lat: radiusLat, value: 1, highlight: true, showLabel: true }],
       };
 
-      // Replace previous spatial radius layers cleanly
       const keptLayers = project.layers.filter(
         (l) => l.type !== 'buffer' && !l.id.startsWith('density-') && !l.id.startsWith('jkl-pop-') && !l.id.startsWith('center-')
       );
@@ -342,6 +573,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
   };
 
+  const handleApplyTheme = (tid: ThemeId) => {
+    const patch: Partial<MapProject> = {
+      theme: tid,
+      customColors: undefined,
+    };
+    if (harmonizeOnTheme) {
+      patch.layers = harmonizeLayersWithTheme(project.layers, tid);
+    }
+    onUpdateProject(patch);
+  };
+
+  const updateCustomColor = (key: keyof CustomThemeColors, val: string) => {
+    onUpdateProject({
+      customColors: {
+        ...(project.customColors || {}),
+        [key]: val,
+      },
+    });
+  };
+
+  const resolvedTheme = resolveTheme(project.theme, project.customColors);
+
   return (
     <aside className="studio-sidebar">
       <nav className="sidebar-tabs" role="tablist">
@@ -372,8 +625,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className={`sidebar-tab ${tab === 'style' ? 'is-active' : ''}`}
           onClick={() => setTab('style')}
         >
-          <Layers size={15} />
-          <span>Muotoilu</span>
+          <Palette size={15} />
+          <span>Värit &amp; tyyli</span>
         </button>
       </nav>
 
@@ -382,8 +635,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {tab === 'presets' && (
           <section className="panel-section">
             <div className="section-header">
-              <h2>Valmiit karttapohjat</h2>
-              <p>Kokeile kaikkia viittä esimerkkikarttaa ja StatFin-livehakua yhdellä klikkauksella.</p>
+              <h2>Valmiit esimerkkikartat</h2>
+              <p>Avaa suoraan live-rajapinnoista (Tilastokeskus, Luke, Tulli Uljas, LIPAS).</p>
             </div>
             <div className="preset-list">
               {presets.map((p) => (
@@ -406,219 +659,616 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </section>
         )}
 
-        {/* TAB 2: DATA & CONNECTORS */}
+        {/* TAB 2: OPEN DATA CONNECTORS */}
         {tab === 'data' && (
           <div className="data-stack">
-            {/* StatFin & Luke PxWeb Explorer */}
-            <section className="panel-section">
-              <div className="section-header">
-                <h2>Tilastokeskus (stat.fi) &amp; Luke</h2>
-                <p>Hae PxWeb-tilastotaulukoita tai liitä linkki suoraan StatFinistä.</p>
-              </div>
-
-              <div className="segmented-control">
-                <button
-                  type="button"
-                  className={provider === 'statfin' ? 'is-active' : ''}
-                  onClick={() => {
-                    setProvider('statfin');
-                    setPxMeta(null);
-                    setPxResults([]);
-                  }}
-                >
-                  StatFin (stat.fi)
-                </button>
-                <button
-                  type="button"
-                  className={provider === 'luke' ? 'is-active' : ''}
-                  onClick={() => {
-                    setProvider('luke');
-                    setPxMeta(null);
-                    setPxResults([]);
-                  }}
-                >
-                  Luke (Metsä/Maa)
-                </button>
-              </div>
-
-              <form
-                className="search-row"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  handlePxSearch();
-                }}
+            <div className="source-pill-grid" role="tablist" aria-label="Datalähde">
+              <button
+                id="src-pxweb"
+                type="button"
+                className={`source-pill ${dataSource === 'pxweb' ? 'is-active' : ''}`}
+                onClick={() => setDataSource('pxweb')}
               >
-                <input
-                  id="pxweb-search-input"
-                  type="text"
-                  value={pxQuery}
-                  onChange={(e) => setPxQuery(e.target.value)}
-                  placeholder={provider === 'statfin' ? 'Hae esim. väestö, vaalit, asuminen…' : 'Hae esim. hakkuu, metsä…'}
-                />
-                <button type="submit" className="btn-secondary" disabled={pxLoading}>
-                  <Search size={14} />
-                </button>
-              </form>
+                <Database size={13} /> StatFin / Luke
+              </button>
+              <button
+                id="src-uljas"
+                type="button"
+                className={`source-pill ${dataSource === 'uljas' ? 'is-active' : ''}`}
+                onClick={() => setDataSource('uljas')}
+              >
+                <Globe2 size={13} /> Tulli Uljas
+              </button>
+              <button
+                id="src-lipas"
+                type="button"
+                className={`source-pill ${dataSource === 'lipas' ? 'is-active' : ''}`}
+                onClick={() => setDataSource('lipas')}
+              >
+                <Mountain size={13} /> LIPAS
+              </button>
+              <button
+                id="src-prh"
+                type="button"
+                className={`source-pill ${dataSource === 'prh' ? 'is-active' : ''}`}
+                onClick={() => setDataSource('prh')}
+              >
+                <Building2 size={13} /> PRH / YTJ
+              </button>
+              <button
+                id="src-spatial"
+                type="button"
+                className={`source-pill full-span ${dataSource === 'spatial' ? 'is-active' : ''}`}
+                onClick={() => setDataSource('spatial')}
+              >
+                <Compass size={13} /> Sädeanalyysi &amp; Omat tiedostot (CSV/XLSX/GeoJSON)
+              </button>
+            </div>
 
-              <div className="url-paste-row">
-                <input
-                  type="text"
-                  value={pxCustomUrl}
-                  onChange={(e) => setPxCustomUrl(e.target.value)}
-                  placeholder="Tai liitä pxdata.stat.fi / statdb.luke.fi URL"
-                />
-                <button type="button" className="btn-ghost" onClick={handlePxLoadCustomUrl} disabled={pxLoading}>
-                  Avaa
-                </button>
-              </div>
+            {/* SUBTAB 2A: STATFIN & LUKE */}
+            {dataSource === 'pxweb' && (
+              <section className="panel-section">
+                <div className="section-header">
+                  <h2>Tilastokeskus (stat.fi) &amp; Luke</h2>
+                  <p>Hae PxWeb-tilastotaulukoita tai liitä linkki suoraan StatFinistä.</p>
+                </div>
 
-              {pxMeta ? (
-                <div className="pxweb-builder">
-                  <div className="pxweb-builder-head">
-                    <strong>{pxMeta.title}</strong>
-                    <button type="button" className="link-btn" onClick={() => setPxMeta(null)}>
-                      ← Takaisin listaan
+                <div className="segmented-control">
+                  <button
+                    type="button"
+                    className={provider === 'statfin' ? 'is-active' : ''}
+                    onClick={() => {
+                      setProvider('statfin');
+                      setPxMeta(null);
+                      setPxResults([]);
+                    }}
+                  >
+                    StatFin (stat.fi)
+                  </button>
+                  <button
+                    type="button"
+                    className={provider === 'luke' ? 'is-active' : ''}
+                    onClick={() => {
+                      setProvider('luke');
+                      setPxMeta(null);
+                      setPxResults([]);
+                    }}
+                  >
+                    Luke (Metsä/Maa)
+                  </button>
+                </div>
+
+                <form
+                  className="search-row"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handlePxSearch();
+                  }}
+                >
+                  <input
+                    id="pxweb-search-input"
+                    type="text"
+                    value={pxQuery}
+                    onChange={(e) => setPxQuery(e.target.value)}
+                    placeholder={provider === 'statfin' ? 'Hae esim. väestö, vaalit, asuminen…' : 'Hae esim. hakkuu, metsä…'}
+                  />
+                  <button type="submit" className="btn-secondary" disabled={pxLoading}>
+                    <Search size={14} />
+                  </button>
+                </form>
+
+                <div className="url-paste-row">
+                  <input
+                    type="text"
+                    value={pxCustomUrl}
+                    onChange={(e) => setPxCustomUrl(e.target.value)}
+                    placeholder="Tai liitä pxdata.stat.fi / statdb.luke.fi URL"
+                  />
+                  <button type="button" className="btn-ghost" onClick={handlePxLoadCustomUrl} disabled={pxLoading}>
+                    Avaa
+                  </button>
+                </div>
+
+                {pxMeta ? (
+                  <div className="pxweb-builder">
+                    <div className="pxweb-builder-head">
+                      <strong>{pxMeta.title}</strong>
+                      <button type="button" className="link-btn" onClick={() => setPxMeta(null)}>
+                        ← Takaisin listaan
+                      </button>
+                    </div>
+
+                    <label className="field-label">
+                      Karttapohja
+                      <select
+                        value={pxTargetBasemap}
+                        onChange={(e) => setPxTargetBasemap(e.target.value as BasemapId)}
+                      >
+                        <option value="finland_kunnat">Suomi — Kunnat (308)</option>
+                        <option value="finland_maakunnat">Suomi — Maakunnat (19)</option>
+                        <option value="europe">Eurooppa — Valtiot</option>
+                        <option value="world">Maailma — Valtiot</option>
+                      </select>
+                    </label>
+
+                    {pxMeta.variables
+                      .filter((v) => !v.isGeo)
+                      .map((v) => (
+                        <label key={v.code} className="field-label">
+                          {v.text}
+                          <select
+                            value={pxSelections[v.code] || ''}
+                            onChange={(e) =>
+                              setPxSelections((prev) => ({ ...prev, [v.code]: e.target.value }))
+                            }
+                          >
+                            {v.options.map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      ))}
+
+                    <button
+                      id="pxweb-import-btn"
+                      type="button"
+                      className="btn-primary full-width"
+                      onClick={handlePxImport}
+                      disabled={pxLoading}
+                    >
+                      {pxLoading ? 'Haetaan tilastoa…' : 'Tuo tilasto kartalle'}
                     </button>
+                  </div>
+                ) : (
+                  <div className="pxweb-results">
+                    {pxLoading && <div className="muted-note">Haetaan taulukoita…</div>}
+                    {pxResults.slice(0, 14).map((item) => (
+                      <button
+                        key={item.path}
+                        type="button"
+                        className="pxweb-item"
+                        onClick={() => handlePxOpenItem(item)}
+                      >
+                        <span className="pxweb-tag">{item.type === 't' ? 'TAULUKKO' : 'KANSIO'}</span>
+                        <span className="pxweb-text">{item.text}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* SUBTAB 2B: TULLI ULJAS */}
+            {dataSource === 'uljas' && (
+              <section className="panel-section">
+                <div className="section-header">
+                  <h2>Tulli Uljas — Ulkomaankauppa</h2>
+                  <p>Hae minkä tahansa tuotteen (CN-tullinimike) vienti ja tuonti maittain.</p>
+                </div>
+
+                <label className="field-label">
+                  Valitse tuote (CN4)
+                  <select value={uljasCn} onChange={(e) => setUljasCn(e.target.value)}>
+                    {(uljasProducts.length
+                      ? uljasProducts
+                      : [
+                          { code: '0406', name: 'Juusto ja juustoaine' },
+                          { code: '4407', name: 'Sahatavara' },
+                          { code: '0901', name: 'Kahvi' },
+                          { code: '2203', name: 'Olut' },
+                          { code: '8703', name: 'Henkilöautot' },
+                        ]
+                    ).map((p) => (
+                      <option key={p.code} value={p.code}>
+                        {p.code} — {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <div className="two-col-row">
+                  <label className="field-label">
+                    Tai oma CN-koodi
+                    <input
+                      id="uljas-cn-input"
+                      type="text"
+                      value={uljasCn}
+                      onChange={(e) => setUljasCn(e.target.value)}
+                      placeholder="esim. 0406"
+                    />
+                  </label>
+                  <label className="field-label">
+                    Vuosi
+                    <select value={uljasYear} onChange={(e) => setUljasYear(Number(e.target.value))}>
+                      {[2024, 2023, 2022, 2021, 2020, 2019].map((y) => (
+                        <option key={y} value={y}>
+                          {y}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <label className="field-label">
+                  Karttarajaus
+                  <div className="segmented-control">
+                    <button
+                      type="button"
+                      className={uljasScope === 'europe' ? 'is-active' : ''}
+                      onClick={() => setUljasScope('europe')}
+                    >
+                      Eurooppa
+                    </button>
+                    <button
+                      type="button"
+                      className={uljasScope === 'world' ? 'is-active' : ''}
+                      onClick={() => setUljasScope('world')}
+                    >
+                      Koko maailma
+                    </button>
+                  </div>
+                </label>
+
+                <button
+                  id="uljas-fetch-btn"
+                  type="button"
+                  className="btn-primary full-width"
+                  onClick={handleUljasFetch}
+                  disabled={uljasLoading}
+                >
+                  {uljasLoading ? 'Haetaan Tullin Uljas-dataa…' : 'Hae kauppatilasto kartalle'}
+                </button>
+              </section>
+            )}
+
+            {/* SUBTAB 2C: LIPAS */}
+            {dataSource === 'lipas' && (
+              <section className="panel-section">
+                <div className="section-header">
+                  <h2>LIPAS — Liikunta &amp; ulkoilu</h2>
+                  <p>Jyväskylän yliopiston avoin tietokanta (hiihtokeskukset, uimahallit, laavut, jne.).</p>
+                </div>
+
+                <label className="field-label">
+                  Liikuntapaikkatyyppi
+                  <select
+                    id="lipas-type-select"
+                    value={lipasTypeCode}
+                    onChange={(e) => setLipasTypeCode(Number(e.target.value))}
+                  >
+                    {(lipasTypes.length
+                      ? lipasTypes
+                      : [
+                          { code: 4110, name: 'Hiihto- ja laskettelukeskukset', unit: 'rinnettä' },
+                          { code: 3110, name: 'Uimahallit', unit: 'kohde' },
+                          { code: 2520, name: 'Jäähallit', unit: 'kohde' },
+                          { code: 1360, name: 'Golfkentät', unit: 'kohde' },
+                          { code: 204, name: 'Laavut ja kodat', unit: 'kohde' },
+                        ]
+                    ).map((t) => (
+                      <option key={t.code} value={t.code}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="field-label">
+                  Tarkentava hakusana (valinnainen)
+                  <input
+                    type="text"
+                    value={lipasQuery}
+                    onChange={(e) => setLipasQuery(e.target.value)}
+                    placeholder="esim. Lappi, Koli, Keski-Suomi…"
+                  />
+                </label>
+
+                <button
+                  id="lipas-fetch-btn"
+                  type="button"
+                  className="btn-primary full-width"
+                  onClick={handleLipasFetch}
+                  disabled={lipasLoading}
+                >
+                  {lipasLoading ? 'Haetaan LIPAS-kohteita…' : 'Hae kohteet kartalle'}
+                </button>
+              </section>
+            )}
+
+            {/* SUBTAB 2D: PRH / YTJ */}
+            {dataSource === 'prh' && (
+              <section className="panel-section">
+                <div className="section-header">
+                  <h2>PRH / YTJ — Yritykset Suomessa</h2>
+                  <p>Hae suomalaisia yrityksiä toimialan (TOL), nimen tai kunnan mukaan.</p>
+                </div>
+
+                <label className="field-label">
+                  Toimiala (TOL 2008)
+                  <select
+                    id="prh-tol-select"
+                    value={prhTol}
+                    onChange={(e) => setPrhTol(e.target.value)}
+                  >
+                    {(prhIndustries.length
+                      ? prhIndustries
+                      : [
+                          { code: '11050', name: 'Oluen valmistus (panimot)' },
+                          { code: '62010', name: 'Ohjelmistojen suunnittelu ja valmistus' },
+                          { code: '10510', name: 'Meijerituotteiden ja juuston valmistus' },
+                          { code: '56101', name: 'Ravintolat' },
+                          { code: '16100', name: 'Puun sahaus, höyläys ja kyllästys' },
+                        ]
+                    ).map((ind) => (
+                      <option key={ind.code} value={ind.code}>
+                        {ind.code} — {ind.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <label className="field-label">
+                  Tai hae yrityksen nimellä (ohittaa toimialan)
+                  <input
+                    id="prh-name-input"
+                    type="text"
+                    value={prhName}
+                    onChange={(e) => setPrhName(e.target.value)}
+                    placeholder="esim. Fazer, Valio, Panimo…"
+                  />
+                </label>
+
+                <label className="field-label">
+                  Kotipaikka (valinnainen)
+                  <input
+                    type="text"
+                    value={prhLocation}
+                    onChange={(e) => setPrhLocation(e.target.value)}
+                    placeholder="esim. Jyväskylä, Tampere…"
+                  />
+                </label>
+
+                <label className="field-label">
+                  Esitystapa
+                  <div className="segmented-control">
+                    <button
+                      type="button"
+                      className={prhMode === 'choropleth' ? 'is-active' : ''}
+                      onClick={() => setPrhMode('choropleth')}
+                    >
+                      Kuntaväritys
+                    </button>
+                    <button
+                      type="button"
+                      className={prhMode === 'points' ? 'is-active' : ''}
+                      onClick={() => setPrhMode('points')}
+                    >
+                      Kuplakartta
+                    </button>
+                  </div>
+                </label>
+
+                <button
+                  id="prh-fetch-btn"
+                  type="button"
+                  className="btn-primary full-width"
+                  onClick={handlePrhFetch}
+                  disabled={prhLoading}
+                >
+                  {prhLoading ? 'Haetaan PRH/YTJ-rekisteristä…' : 'Hae yritykset kartalle'}
+                </button>
+              </section>
+            )}
+
+            {/* SUBTAB 2E: SPATIAL RADIUS + FILE UPLOAD */}
+            {dataSource === 'spatial' && (
+              <>
+                <section className="panel-section">
+                  <div className="section-header">
+                    <h2>
+                      <Compass size={15} className="inline-icon" /> Säde- ja väestöanalyysi
+                    </h2>
+                    <p>Hae mikä tahansa suomalainen paikkakunta ja laske väestö 5×5 km ruuduista.</p>
+                  </div>
+
+                  <form className="search-row" onSubmit={handleGeocodePlace}>
+                    <input
+                      id="geocode-place-input"
+                      type="text"
+                      value={placeSearch}
+                      onChange={(e) => setPlaceSearch(e.target.value)}
+                      placeholder="Hae paikkakunta (OSM Nominatim)…"
+                    />
+                    <button type="submit" className="btn-secondary" disabled={geocoding}>
+                      <Search size={14} />
+                    </button>
+                  </form>
+
+                  <div className="chip-row">
+                    {FINNISH_CITIES.map((c) => (
+                      <button
+                        key={c.name}
+                        type="button"
+                        className={`city-chip ${radiusCity === c.name ? 'is-active' : ''}`}
+                        onClick={() => {
+                          setRadiusCity(c.name);
+                          setRadiusLon(c.lon);
+                          setRadiusLat(c.lat);
+                        }}
+                      >
+                        <MapPin size={11} /> {c.name}
+                      </button>
+                    ))}
                   </div>
 
                   <label className="field-label">
-                    Karttapohja
-                    <select
-                      value={pxTargetBasemap}
-                      onChange={(e) => setPxTargetBasemap(e.target.value as BasemapId)}
-                    >
-                      <option value="finland_kunnat">Suomi — Kunnat (308)</option>
-                      <option value="finland_maakunnat">Suomi — Maakunnat (19)</option>
-                      <option value="europe">Eurooppa — Valtiot</option>
-                      <option value="world">Maailma — Valtiot</option>
-                    </select>
+                    Säde ({radiusCity}): <strong className="mono">{radiusKm} km</strong>
+                    <input
+                      id="radius-km-slider"
+                      type="range"
+                      min={50}
+                      max={600}
+                      step={25}
+                      value={radiusKm}
+                      onChange={(e) => setRadiusKm(Number(e.target.value))}
+                    />
                   </label>
 
-                  {pxMeta.variables
-                    .filter((v) => !v.isGeo)
-                    .map((v) => (
-                      <label key={v.code} className="field-label">
-                        {v.text}
-                        <select
-                          value={pxSelections[v.code] || ''}
-                          onChange={(e) =>
-                            setPxSelections((prev) => ({ ...prev, [v.code]: e.target.value }))
-                          }
-                        >
-                          {v.options.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    ))}
-
                   <button
-                    id="pxweb-import-btn"
+                    id="run-radius-btn"
                     type="button"
                     className="btn-primary full-width"
-                    onClick={handlePxImport}
-                    disabled={pxLoading}
+                    onClick={handleRunRadius}
+                    disabled={radiusRunning}
                   >
-                    {pxLoading ? 'Haetaan tilastoa…' : 'Tuo tilasto kartalle'}
+                    {radiusRunning ? 'Lasketaan 5×5 km väestöruutuja…' : `Laske väestö ${radiusKm} km (${radiusCity})`}
                   </button>
-                </div>
-              ) : (
-                <div className="pxweb-results">
-                  {pxLoading && <div className="muted-note">Haetaan taulukoita…</div>}
-                  {pxResults.slice(0, 12).map((item) => (
-                    <button
-                      key={item.path}
-                      type="button"
-                      className="pxweb-item"
-                      onClick={() => handlePxOpenItem(item)}
-                    >
-                      <span className="pxweb-tag">{item.type === 't' ? 'TAULUKKO' : 'KANSIO'}</span>
-                      <span className="pxweb-text">{item.text}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </section>
+                </section>
 
-            {/* Spatial Radius & Population Grid Tool */}
-            <section className="panel-section">
-              <div className="section-header">
-                <h2>
-                  <Compass size={15} className="inline-icon" /> Säde- ja väestöanalyysi
-                </h2>
-                <p>Laske väestömäärä Tilastokeskuksen 5×5 km ruuduista valitulla säteellä.</p>
-              </div>
-
-              <div className="chip-row">
-                {FINNISH_CITIES.map((c) => (
-                  <button
-                    key={c.name}
-                    type="button"
-                    className={`city-chip ${radiusCity === c.name ? 'is-active' : ''}`}
-                    onClick={() => {
-                      setRadiusCity(c.name);
-                      setRadiusLon(c.lon);
-                      setRadiusLat(c.lat);
-                    }}
-                  >
-                    <MapPin size={11} /> {c.name}
-                  </button>
-                ))}
-              </div>
-
-              <label className="field-label">
-                Säde: <strong className="mono">{radiusKm} km</strong>
-                <input
-                  id="radius-km-slider"
-                  type="range"
-                  min={50}
-                  max={600}
-                  step={25}
-                  value={radiusKm}
-                  onChange={(e) => setRadiusKm(Number(e.target.value))}
-                />
-              </label>
-
-              <button
-                id="run-radius-btn"
-                type="button"
-                className="btn-primary full-width"
-                onClick={handleRunRadius}
-                disabled={radiusRunning}
-              >
-                {radiusRunning ? 'Lasketaan 5×5 km väestöruutuja…' : `Laske väestö ${radiusKm} km (${radiusCity})`}
-              </button>
-            </section>
-
-            {/* File Upload (CSV / Excel / GeoJSON) */}
-            <section className="panel-section">
-              <div className="section-header">
-                <h2>
-                  <FileUp size={15} className="inline-icon" /> Tuo oma tiedosto
-                </h2>
-                <p>CSV, Excel (.xlsx) tai GeoJSON. Tunnistaa automaattisesti kunnat, maakunnat, maat ja koordinaatit.</p>
-              </div>
-              <label className="upload-dropzone" htmlFor="file-upload-input">
-                <FileUp size={20} />
-                <span>{uploading ? 'Käsitellään tiedostoa…' : 'Valitse CSV-, XLSX- tai GeoJSON-tiedosto'}</span>
-                <small>Esim. kunta;arvo tai nimi,lat,lon,arvo</small>
-                <input
-                  id="file-upload-input"
-                  type="file"
-                  accept=".csv,.tsv,.xlsx,.xls,.geojson,.json"
-                  onChange={handleFileChange}
-                  disabled={uploading}
-                />
-              </label>
-            </section>
+                <section className="panel-section">
+                  <div className="section-header">
+                    <h2>
+                      <FileUp size={15} className="inline-icon" /> Tuo oma tiedosto
+                    </h2>
+                    <p>CSV, Excel (.xlsx) tai GeoJSON. Tunnistaa automaattisesti kunnat, maakunnat, maat ja koordinaatit.</p>
+                  </div>
+                  <label className="upload-dropzone" htmlFor="file-upload-input">
+                    <FileUp size={20} />
+                    <span>{uploading ? 'Käsitellään tiedostoa…' : 'Valitse CSV-, XLSX- tai GeoJSON-tiedosto'}</span>
+                    <small>Esim. kunta;arvo tai nimi,lat,lon,arvo</small>
+                    <input
+                      id="file-upload-input"
+                      type="file"
+                      accept=".csv,.tsv,.xlsx,.xls,.geojson,.json"
+                      onChange={handleFileChange}
+                      disabled={uploading}
+                    />
+                  </label>
+                </section>
+              </>
+            )}
           </div>
         )}
 
-        {/* TAB 3: STYLE & LAYERS */}
+        {/* TAB 3: COLOR THEMES, CUSTOM COLORS & LAYERS */}
         {tab === 'style' && (
           <div className="data-stack">
+            <section className="panel-section">
+              <div className="section-header">
+                <h2>Esivalitut väriteemat</h2>
+                <p>Yhdellä napsautuksella yhtenäinen paperi-, kartta- ja datavärimaailma.</p>
+              </div>
+              <div className="theme-grid">
+                {(Object.keys(MAP_THEMES) as ThemeId[]).map((tid) => {
+                  const t = MAP_THEMES[tid];
+                  return (
+                    <button
+                      key={tid}
+                      id={`theme-${tid}`}
+                      type="button"
+                      className={`theme-card ${project.theme === tid ? 'is-selected' : ''}`}
+                      onClick={() => handleApplyTheme(tid)}
+                    >
+                      <div className="theme-swatch" style={{ background: t.canvasBg, borderColor: t.legendBorder }}>
+                        <span style={{ background: t.oceanBg }} />
+                        <span style={{ background: t.landFill }} />
+                        <span style={{ background: t.accent }} />
+                        <span style={{ background: t.layerSeries[1] }} />
+                      </div>
+                      <span className="theme-name">{t.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <label className="checkbox-row small">
+                <input
+                  type="checkbox"
+                  checked={harmonizeOnTheme}
+                  onChange={(e) => setHarmonizeOnTheme(e.target.checked)}
+                />
+                <span>Sovella teeman värit myös datakerroksiin</span>
+              </label>
+            </section>
+
+            {/* Custom Canvas & Basemap Color Overrides */}
+            <section className="panel-section">
+              <div className="section-header-row">
+                <div>
+                  <h2>Omat pohjavärit</h2>
+                  <p>Hienosäädä taustan, meren, maan ja rajojen sävyjä.</p>
+                </div>
+                {project.customColors && (
+                  <button
+                    type="button"
+                    className="btn-ghost compact"
+                    title="Palauta teeman oletusvärit"
+                    onClick={() => onUpdateProject({ customColors: undefined })}
+                  >
+                    <RotateCcw size={12} /> Palauta
+                  </button>
+                )}
+              </div>
+
+              <div className="custom-color-grid">
+                <label className="color-tile">
+                  <input
+                    id="color-canvas-bg"
+                    type="color"
+                    value={resolvedTheme.canvasBg}
+                    onChange={(e) => updateCustomColor('canvasBg', e.target.value)}
+                  />
+                  <span>Tausta</span>
+                </label>
+                <label className="color-tile">
+                  <input
+                    id="color-ocean-bg"
+                    type="color"
+                    value={resolvedTheme.oceanBg}
+                    onChange={(e) => updateCustomColor('oceanBg', e.target.value)}
+                  />
+                  <span>Meri / kehys</span>
+                </label>
+                <label className="color-tile">
+                  <input
+                    id="color-land-fill"
+                    type="color"
+                    value={resolvedTheme.landFill}
+                    onChange={(e) => updateCustomColor('landFill', e.target.value)}
+                  />
+                  <span>Maa-alue</span>
+                </label>
+                <label className="color-tile">
+                  <input
+                    id="color-land-stroke"
+                    type="color"
+                    value={resolvedTheme.landStroke}
+                    onChange={(e) => updateCustomColor('landStroke', e.target.value)}
+                  />
+                  <span>Rajat</span>
+                </label>
+                <label className="color-tile">
+                  <input
+                    id="color-title-ink"
+                    type="color"
+                    value={resolvedTheme.titleColor}
+                    onChange={(e) => updateCustomColor('titleColor', e.target.value)}
+                  />
+                  <span>Teksti</span>
+                </label>
+                <label className="color-tile">
+                  <input
+                    id="color-accent"
+                    type="color"
+                    value={resolvedTheme.accent}
+                    onChange={(e) => updateCustomColor('accent', e.target.value)}
+                  />
+                  <span>Korostus</span>
+                </label>
+              </div>
+            </section>
+
             <section className="panel-section">
               <div className="section-header">
                 <h2>Tekstit ja viitteet</h2>
@@ -662,34 +1312,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
             <section className="panel-section">
               <div className="section-header">
-                <h2>Visuaalinen teema</h2>
-              </div>
-              <div className="theme-grid">
-                {(Object.keys(MAP_THEMES) as ThemeId[]).map((tid) => {
-                  const t = MAP_THEMES[tid];
-                  return (
-                    <button
-                      key={tid}
-                      id={`theme-${tid}`}
-                      type="button"
-                      className={`theme-card ${project.theme === tid ? 'is-selected' : ''}`}
-                      onClick={() => onUpdateProject({ theme: tid })}
-                    >
-                      <div className="theme-swatch" style={{ background: t.canvasBg, borderColor: t.legendBorder }}>
-                        <span style={{ background: t.oceanBg }} />
-                        <span style={{ background: t.landFill }} />
-                        <span style={{ background: t.accent }} />
-                      </div>
-                      <span className="theme-name">{t.name}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
-
-            <section className="panel-section">
-              <div className="section-header">
-                <h2>Kerrokset ({project.layers.length})</h2>
+                <h2>
+                  <Layers size={14} className="inline-icon" /> Kerrokset ({project.layers.length})
+                </h2>
               </div>
               <div className="layer-list">
                 {project.layers.map((layer) => (
@@ -725,44 +1350,107 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               value={layer.palette || 'blues'}
                               onChange={(e) => onUpdateLayer(layer.id, { palette: e.target.value as PaletteId })}
                             >
-                              {(Object.keys(PALETTES) as PaletteId[]).map((pid) => (
+                              {(Object.keys(PALETTES) as Exclude<PaletteId, 'custom'>[]).map((pid) => (
                                 <option key={pid} value={pid}>
                                   {PALETTES[pid].name}
                                 </option>
                               ))}
+                              <option value="custom">Oma 2-värinen liukuväri…</option>
                             </select>
-                            {project.basemap === 'finland_maakunnat' && (
-                              <label className="checkbox-row small">
-                                <input
-                                  type="checkbox"
-                                  checked={Boolean(layer.showValues)}
-                                  onChange={(e) => onUpdateLayer(layer.id, { showValues: e.target.checked })}
-                                />
-                                <span>Arvot kartalle</span>
-                              </label>
+
+                            {layer.palette === 'custom' && (
+                              <div className="two-col-row">
+                                <label className="color-tile">
+                                  <input
+                                    type="color"
+                                    value={layer.customMinColor || '#E7EFF4'}
+                                    onChange={(e) => onUpdateLayer(layer.id, { customMinColor: e.target.value })}
+                                  />
+                                  <span>Pieni arvo</span>
+                                </label>
+                                <label className="color-tile">
+                                  <input
+                                    type="color"
+                                    value={layer.customMaxColor || '#185A70'}
+                                    onChange={(e) => onUpdateLayer(layer.id, { customMaxColor: e.target.value })}
+                                  />
+                                  <span>Suuri arvo</span>
+                                </label>
+                              </div>
                             )}
+
+                            <div className="layer-inline-row">
+                              <select
+                                className="compact-select"
+                                value={layer.scaleType || 'linear'}
+                                onChange={(e) =>
+                                  onUpdateLayer(layer.id, { scaleType: e.target.value as 'linear' | 'log' })
+                                }
+                              >
+                                <option value="linear">Lineaarinen asteikko</option>
+                                <option value="log">Logaritminen asteikko</option>
+                              </select>
+                              {project.basemap === 'finland_maakunnat' && (
+                                <label className="checkbox-row small">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(layer.showValues)}
+                                    onChange={(e) => onUpdateLayer(layer.id, { showValues: e.target.checked })}
+                                  />
+                                  <span>Arvot</span>
+                                </label>
+                              )}
+                            </div>
                           </>
                         ) : (
-                          <div className="layer-inline-row">
-                            <label className="color-pick">
-                              <span>Väri</span>
-                              <input
-                                type="color"
-                                value={layer.color || '#1E6F8C'}
-                                onChange={(e) => onUpdateLayer(layer.id, { color: e.target.value })}
-                              />
-                            </label>
-                            {layer.type === 'points' && layer.sizeMode !== 'density' && (
-                              <label className="checkbox-row small">
+                          <>
+                            <div className="layer-inline-row">
+                              <label className="color-pick">
+                                <span>Väri</span>
                                 <input
-                                  type="checkbox"
-                                  checked={Boolean(layer.showLabels)}
-                                  onChange={(e) => onUpdateLayer(layer.id, { showLabels: e.target.checked })}
+                                  type="color"
+                                  value={layer.color || '#1E6F8C'}
+                                  onChange={(e) => onUpdateLayer(layer.id, { color: e.target.value })}
                                 />
-                                <span>Nimet</span>
                               </label>
-                            )}
-                          </div>
+                              <div className="swatch-dots">
+                                {QUICK_SWATCHES.slice(0, 6).map((hex) => (
+                                  <button
+                                    key={hex}
+                                    type="button"
+                                    className="swatch-dot"
+                                    style={{ background: hex }}
+                                    title={hex}
+                                    onClick={() => onUpdateLayer(layer.id, { color: hex })}
+                                  />
+                                ))}
+                              </div>
+                            </div>
+
+                            <div className="layer-inline-row">
+                              <label className="opacity-slider-wrap">
+                                <span>Peittävyys</span>
+                                <input
+                                  type="range"
+                                  min={0.2}
+                                  max={1}
+                                  step={0.05}
+                                  value={layer.opacity ?? 0.9}
+                                  onChange={(e) => onUpdateLayer(layer.id, { opacity: Number(e.target.value) })}
+                                />
+                              </label>
+                              {layer.type === 'points' && layer.sizeMode !== 'density' && (
+                                <label className="checkbox-row small">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(layer.showLabels)}
+                                    onChange={(e) => onUpdateLayer(layer.id, { showLabels: e.target.checked })}
+                                  />
+                                  <span>Nimet</span>
+                                </label>
+                              )}
+                            </div>
+                          </>
                         )}
                       </div>
                     )}

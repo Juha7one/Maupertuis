@@ -1,14 +1,32 @@
 export type BasemapId = 'finland_maakunnat' | 'finland_kunnat' | 'europe' | 'world';
 export type ProjectionId = 'finland' | 'europe' | 'equalEarth' | 'naturalEarth' | 'mercator';
-export type ThemeId = 'nordic-editorial' | 'scandi-minimal' | 'midnight-slate' | 'print-mono';
+export type ThemeId =
+  | 'nordic-editorial'
+  | 'scandi-minimal'
+  | 'nordic-forest'
+  | 'warm-terracotta'
+  | 'midnight-slate'
+  | 'print-mono';
 export type AspectRatioId = '16:9' | '4:3' | '4:5' | '1:1';
 export type PaletteId =
   | 'greens'
   | 'blues'
   | 'terracotta'
+  | 'warm-amber'
   | 'diverging-brown-teal'
+  | 'diverging-red-blue'
   | 'viridis'
-  | 'warm-amber';
+  | 'greys'
+  | 'custom';
+
+export interface CustomThemeColors {
+  canvasBg?: string;
+  oceanBg?: string;
+  landFill?: string;
+  landStroke?: string;
+  titleColor?: string;
+  accent?: string;
+}
 
 export interface ChoroplethRecord {
   code: string;
@@ -25,6 +43,7 @@ export interface MapPoint {
   highlight?: boolean;
   showLabel?: boolean;
   vertical?: number;
+  lifts?: number;
 }
 
 export interface MapArc {
@@ -45,6 +64,8 @@ export interface MapLayer {
   color?: string;
   secondaryColor?: string;
   palette?: PaletteId;
+  customMinColor?: string;
+  customMaxColor?: string;
   scaleType?: 'linear' | 'log';
   opacity?: number;
   fillOpacity?: number;
@@ -77,6 +98,7 @@ export interface MapProject {
   basemap: BasemapId;
   projection: ProjectionId;
   theme: ThemeId;
+  customColors?: CustomThemeColors;
   aspectRatio?: AspectRatioId;
   showGraticule?: boolean;
   liveData?: boolean;

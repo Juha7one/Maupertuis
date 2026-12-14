@@ -12,8 +12,14 @@ import {
 import { scaleLinear, scaleLog, scaleSqrt } from 'd3-scale';
 import { feature } from 'topojson-client';
 import { Maximize2, Minus, Plus } from 'lucide-react';
-import { ASPECT_RATIOS, formatFinnishNumber, MAP_THEMES, PALETTES } from '../themes';
-import type { MapLayer, MapProject, PaletteId } from '../types';
+import {
+  ASPECT_RATIOS,
+  formatFinnishNumber,
+  makeCustomInterpolator,
+  PALETTES,
+  resolveTheme,
+} from '../themes';
+import type { MapLayer, MapProject } from '../types';
 
 interface MapCanvasProps {
   project: MapProject;
@@ -94,8 +100,11 @@ function buildProjection(
 
 function makeColorScale(layer: MapLayer) {
   const records = layer.records ?? [];
-  const paletteId: PaletteId = layer.palette && PALETTES[layer.palette] ? layer.palette : 'blues';
-  const palette = PALETTES[paletteId];
+  const palette =
+    layer.palette === 'custom'
+      ? makeCustomInterpolator(layer.customMinColor || '#E7EFF4', layer.customMaxColor || '#185A70')
+      : PALETTES[layer.palette && layer.palette in PALETTES ? (layer.palette as keyof typeof PALETTES) : 'blues'];
+
   const values = records.map((r) => r.value).filter((v) => Number.isFinite(v));
   if (values.length === 0) {
     return {
@@ -153,7 +162,7 @@ function buildCurvedArcPath(x1: number, y1: number, x2: number, y2: number, curv
 }
 
 export const MapCanvas: React.FC<MapCanvasProps> = ({ project, topology, svgRef, loading }) => {
-  const theme = MAP_THEMES[project.theme] || MAP_THEMES['nordic-editorial'];
+  const theme = resolveTheme(project.theme, project.customColors);
   const ratio = ASPECT_RATIOS[project.aspectRatio || '16:9'];
   const { width, height } = ratio;
 
