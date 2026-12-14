@@ -49,10 +49,18 @@ const EXAMPLE_PROMPTS = [
 
 const DEFAULT_MODELS: Record<AiProviderId, string> = {
   builtin: 'local-rules',
-  gemini: 'gemini-2.5-flash',
-  ollama: 'qwen2.5:7b',
-  openai: 'gpt-4.1-mini',
-  anthropic: 'claude-sonnet-4-20250514',
+  gemini: 'gemini-3.8-flash',
+  ollama: 'qwen3:8b',
+  openai: 'gpt-5.4-mini',
+  anthropic: 'claude-sonnet-4-6',
+};
+
+const FALLBACK_SUGGESTIONS: Record<AiProviderId, string[]> = {
+  builtin: ['local-rules'],
+  gemini: ['gemini-3.8-flash', 'gemini-4-hydrogen', 'gemini-4-argon', 'gemini-4-carbon', 'gemini-3.6-flash'],
+  openai: ['gpt-5.4-mini', 'gpt-5-mini', 'gpt-5-nano', 'gpt-6.2-sol', 'gpt-6.3-astra'],
+  anthropic: ['claude-sonnet-4-6', 'claude-sonnet-5', 'claude-haiku-4-5', 'claude-opus-4-8'],
+  ollama: ['qwen3:8b', 'gemma3:4b', 'llama3.2', 'qwen2.5:7b'],
 };
 
 function loadStoredKey(provider: AiProviderId): string {
@@ -75,6 +83,8 @@ export const AiAssistant: React.FC<AiAssistantProps> = ({
     return saved && saved in PROVIDER_LABELS ? saved : 'builtin';
   });
   const [model, setModel] = useState<string>(DEFAULT_MODELS[provider]);
+  const [liveModels, setLiveModels] = useState<string[]>([]);
+  const [fetchingModels, setFetchingModels] = useState<boolean>(false);
   const [apiKey, setApiKey] = useState<string>(() => loadStoredKey(provider));
   const [rememberKey, setRememberKey] = useState<boolean>(
     () => Boolean(localStorage.getItem(`maupertuis_ai_key_${provider}`))
@@ -85,6 +95,7 @@ export const AiAssistant: React.FC<AiAssistantProps> = ({
   const [showSettings, setShowSettings] = useState<boolean>(false);
   const [status, setStatus] = useState<{
     serverKeys: Record<string, boolean>;
+    suggestedModels?: Record<string, string[]>;
     ollama: { online: boolean; url: string; models: string[] };
   } | null>(null);
 
@@ -101,7 +112,7 @@ export const AiAssistant: React.FC<AiAssistantProps> = ({
   const refreshStatus = async (urlOverride?: string) => {
     try {
       const s = await api.getAiStatus(urlOverride || ollamaUrl);
-      setStatus({ serverKeys: s.serverKeys, ollama: s.ollama });
+      setStatus({ serverKeys: s.serverKeys, suggestedModels: s.suggestedModels, ollama: s.ollama });
       if (provider === 'ollama' && s.ollama.models.length > 0 && !s.ollama.models.includes(model)) {
         setModel(s.ollama.models[0]);
       }
@@ -118,6 +129,7 @@ export const AiAssistant: React.FC<AiAssistantProps> = ({
 
   const handleProviderChange = (next: AiProviderId) => {
     setProvider(next);
+    setLiveModels([]);
     localStorage.setItem('maupertuis_ai_provider', next);
     setApiKey(loadStoredKey(next));
     setRememberKey(Boolean(localStorage.getItem(`maupertuis_ai_key_${next}`)));
@@ -125,6 +137,30 @@ export const AiAssistant: React.FC<AiAssistantProps> = ({
       setModel(status.ollama.models[0]);
     } else {
       setModel(DEFAULT_MODELS[next]);
+    }
+  };
+
+  const handleFetchModels = async () => {
+    setFetchingModels(true);
+    try {
+      const res = await api.listAiModels(
+        provider,
+        provider === 'ollama' || provider === 'builtin' ? undefined : apiKey,
+        ollamaUrl
+      );
+      setLiveModels(res.models);
+      if (res.models.length > 0 && !res.models.includes(model)) {
+        setModel(res.models[0]);
+      }
+      onNotify(
+        res.live
+          ? `Haettu ${res.models.length} saatavilla olevaa mallia (${PROVIDER_LABELS[provider]}).`
+          : `Näytetään oletusmallit — syötä API-avain hakeaksesi tilisi live-mallit.`
+      );
+    } catch (err: any) {
+      onNotify(`Mallilistan haku epäonnistui: ${err.message}`, true);
+    } finally {
+      setFetchingModels(false);
     }
   };
 
@@ -204,6 +240,12 @@ export const AiAssistant: React.FC<AiAssistantProps> = ({
 
   const needsCloudKey = provider === 'gemini' || provider === 'openai' || provider === 'anthropic';
   const hasServerKey = Boolean(status?.serverKeys?.[provider]);
+  const modelOptions =
+    liveModels.length > 0
+      ? liveModels
+      : provider === 'ollama' && status?.ollama.models.length
+      ? status.ollama.models
+      : status?.suggestedModels?.[provider] || FALLBACK_SUGGESTIONS[provider];
 
   return (
     <aside id="ai-assistant-panel" className="ai-drawer" aria-label="AI-kartturi">
@@ -255,29 +297,6 @@ export const AiAssistant: React.FC<AiAssistantProps> = ({
             </select>
           </label>
 
-          {provider !== 'builtin' && (
-            <label className="field-label">
-              Malli
-              {provider === 'ollama' && status?.ollama.models.length ? (
-                <select value={model} onChange={(e) => setModel(e.target.value)}>
-                  {status.ollama.models.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <input
-                  id="ai-model-input"
-                  type="text"
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  placeholder={DEFAULT_MODELS[provider]}
-                />
-              )}
-            </label>
-          )}
-
           {needsCloudKey && (
             <>
               <label className="field-label">
@@ -306,6 +325,37 @@ export const AiAssistant: React.FC<AiAssistantProps> = ({
                 Avain pysyy vain selaimessasi ja välitetään pyyntöotsikossa — sitä ei tallenneta palvelimelle.
               </p>
             </>
+          )}
+
+          {provider !== 'builtin' && (
+            <label className="field-label">
+              Malli (valitse listalta tai kirjoita mikä tahansa mallitunnus)
+              <div className="search-row">
+                <input
+                  id="ai-model-input"
+                  type="text"
+                  list="ai-model-datalist"
+                  value={model}
+                  onChange={(e) => setModel(e.target.value)}
+                  placeholder={DEFAULT_MODELS[provider]}
+                />
+                <datalist id="ai-model-datalist">
+                  {modelOptions.map((m) => (
+                    <option key={m} value={m} />
+                  ))}
+                </datalist>
+                <button
+                  id="ai-fetch-models-btn"
+                  type="button"
+                  className="btn-secondary"
+                  title="Hae saatavilla olevat mallit API-avaimellasi / Ollamilta"
+                  onClick={handleFetchModels}
+                  disabled={fetchingModels}
+                >
+                  <RefreshCw size={13} />
+                </button>
+              </div>
+            </label>
           )}
 
           {provider === 'ollama' && (

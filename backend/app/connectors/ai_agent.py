@@ -17,11 +17,43 @@ from .prh import POPULAR_TOL_CODES, search_prh_companies
 from .uljas import CURATED_CN4_PRODUCTS, query_uljas_trade
 
 DEFAULT_MODELS: dict[str, str] = {
-    "gemini": "gemini-2.5-flash",
-    "ollama": "qwen2.5:7b",
-    "openai": "gpt-4.1-mini",
-    "anthropic": "claude-sonnet-4-20250514",
+    "gemini": "gemini-3.8-flash",
+    "ollama": "qwen3:8b",
+    "openai": "gpt-5.4-mini",
+    "anthropic": "claude-sonnet-4-6",
     "builtin": "local-rules",
+}
+
+SUGGESTED_MODELS: dict[str, list[str]] = {
+    "gemini": [
+        "gemini-3.8-flash",
+        "gemini-4-hydrogen",
+        "gemini-4-argon",
+        "gemini-4-carbon",
+        "gemini-3.6-flash",
+        "gemini-3.1-flash-lite",
+    ],
+    "openai": [
+        "gpt-5.4-mini",
+        "gpt-5-mini",
+        "gpt-5-nano",
+        "gpt-6.2-sol",
+        "gpt-6.3-astra",
+        "gpt-5.5",
+    ],
+    "anthropic": [
+        "claude-sonnet-4-6",
+        "claude-sonnet-5",
+        "claude-haiku-4-5",
+        "claude-opus-4-8",
+    ],
+    "ollama": [
+        "qwen3:8b",
+        "gemma3:4b",
+        "llama3.2",
+        "qwen2.5:7b",
+    ],
+    "builtin": ["local-rules"],
 }
 
 ENV_KEY_NAMES: dict[str, str] = {
@@ -107,6 +139,7 @@ async def check_ai_status(ollama_url: str = "http://127.0.0.1:11434") -> dict[st
 
     return {
         "defaultModels": DEFAULT_MODELS,
+        "suggestedModels": SUGGESTED_MODELS,
         "serverKeys": server_keys,
         "ollama": {
             "online": ollama_online,
@@ -114,6 +147,77 @@ async def check_ai_status(ollama_url: str = "http://127.0.0.1:11434") -> dict[st
             "models": ollama_models,
         },
     }
+
+
+async def list_provider_models(
+    provider: str,
+    api_key: Optional[str] = None,
+    ollama_url: str = "http://127.0.0.1:11434",
+) -> dict[str, Any]:
+    """Dynamically fetch live model IDs available to the user's API key (or local Ollama)."""
+    prov = provider.strip().lower()
+    if prov == "builtin":
+        return {"provider": prov, "live": True, "models": ["local-rules"]}
+
+    if prov == "ollama":
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            r = await client.get(f"{ollama_url.rstrip('/')}/api/tags")
+            r.raise_for_status()
+            models = [m.get("name", "") for m in r.json().get("models", []) if m.get("name")]
+        return {"provider": prov, "live": True, "models": models}
+
+    eff_key = (api_key or "").strip() or (os.getenv(ENV_KEY_NAMES[prov]) if prov in ENV_KEY_NAMES else "")
+    if not eff_key:
+        return {"provider": prov, "live": False, "models": SUGGESTED_MODELS.get(prov, [])}
+
+    async with httpx.AsyncClient(timeout=12.0, headers={"User-Agent": USER_AGENT}) as client:
+        if prov == "gemini":
+            r = await client.get(
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                headers={"x-goog-api-key": eff_key},
+                params={"pageSize": 100},
+            )
+            r.raise_for_status()
+            raw = r.json().get("models", [])
+            models = [
+                str(m.get("name", "")).removeprefix("models/")
+                for m in raw
+                if "generateContent" in (m.get("supportedGenerationMethods") or [])
+                and "gemini" in str(m.get("name", "")).lower()
+                and not any(skip in str(m.get("name", "")).lower() for skip in ("embedding", "imagen", "veo", "tts", "audio"))
+            ]
+            # Sort newest generation first
+            models.sort(reverse=True)
+            return {"provider": prov, "live": True, "models": models[:30]}
+
+        if prov == "openai":
+            r = await client.get(
+                "https://api.openai.com/v1/models",
+                headers={"Authorization": f"Bearer {eff_key}"},
+            )
+            r.raise_for_status()
+            raw = r.json().get("data", [])
+            raw.sort(key=lambda m: m.get("created", 0), reverse=True)
+            models = [
+                str(m.get("id", ""))
+                for m in raw
+                if re.match(r"^(gpt-|o[1-9]|chatgpt-)", str(m.get("id", "")))
+                and not any(skip in str(m.get("id", "")).lower() for skip in ("realtime", "audio", "transcribe", "tts", "image", "search", "instruct"))
+            ]
+            return {"provider": prov, "live": True, "models": models[:30]}
+
+        if prov == "anthropic":
+            r = await client.get(
+                "https://api.anthropic.com/v1/models",
+                headers={"x-api-key": eff_key, "anthropic-version": "2023-06-01"},
+                params={"limit": 50},
+            )
+            r.raise_for_status()
+            raw = r.json().get("data", [])
+            models = [str(m.get("id", "")) for m in raw if m.get("id")]
+            return {"provider": prov, "live": True, "models": models[:30]}
+
+    return {"provider": prov, "live": False, "models": SUGGESTED_MODELS.get(prov, [])}
 
 
 def _extract_json_block(text: str) -> dict[str, Any]:
@@ -146,7 +250,8 @@ def _summarize_current_project(current_project: Optional[dict[str, Any]]) -> str
 
 
 async def _call_gemini(prompt: str, context: str, api_key: str, model: str) -> dict[str, Any]:
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    clean_model = model.removeprefix("models/")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{clean_model}:generateContent"
     payload = {
         "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
         "contents": [
@@ -157,10 +262,13 @@ async def _call_gemini(prompt: str, context: str, api_key: str, model: str) -> d
             "responseMimeType": "application/json",
         },
     }
-    async with httpx.AsyncClient(timeout=40.0, headers={"User-Agent": USER_AGENT}) as client:
-        resp = await client.post(url, params={"key": api_key}, json=payload)
+    async with httpx.AsyncClient(
+        timeout=45.0,
+        headers={"x-goog-api-key": api_key, "User-Agent": USER_AGENT},
+    ) as client:
+        resp = await client.post(url, json=payload)
         if resp.status_code >= 400:
-            raise ValueError(f"Gemini API virhe ({resp.status_code}): {resp.text[:220]}")
+            raise ValueError(f"Gemini API virhe ({resp.status_code}): {resp.text[:240]}")
         data = resp.json()
     text = data["candidates"][0]["content"]["parts"][0]["text"]
     return _extract_json_block(text)
@@ -181,7 +289,7 @@ async def _call_ollama(prompt: str, context: str, ollama_url: str, model: str) -
     async with httpx.AsyncClient(timeout=90.0) as client:
         resp = await client.post(url, json=payload)
         if resp.status_code >= 400:
-            raise ValueError(f"Ollama virhe ({resp.status_code}): {resp.text[:220]}")
+            raise ValueError(f"Ollama virhe ({resp.status_code}): {resp.text[:240]}")
         data = resp.json()
     text = data.get("message", {}).get("content", "")
     return _extract_json_block(text)
@@ -189,22 +297,25 @@ async def _call_ollama(prompt: str, context: str, ollama_url: str, model: str) -
 
 async def _call_openai(prompt: str, context: str, api_key: str, model: str) -> dict[str, Any]:
     url = "https://api.openai.com/v1/chat/completions"
-    payload = {
+    payload: dict[str, Any] = {
         "model": model,
-        "temperature": 0.2,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": f"{context}\n\nKäyttäjän pyyntö: {prompt}"},
         ],
     }
+    # Newer GPT-5/GPT-6 and o-series reasoning models reject custom temperature values
+    if not re.match(r"^(gpt-5|gpt-6|o[1-9])", model.lower()):
+        payload["temperature"] = 0.2
+
     async with httpx.AsyncClient(
-        timeout=40.0,
+        timeout=45.0,
         headers={"Authorization": f"Bearer {api_key}", "User-Agent": USER_AGENT},
     ) as client:
         resp = await client.post(url, json=payload)
         if resp.status_code >= 400:
-            raise ValueError(f"OpenAI API virhe ({resp.status_code}): {resp.text[:220]}")
+            raise ValueError(f"OpenAI API virhe ({resp.status_code}): {resp.text[:240]}")
         data = resp.json()
     text = data["choices"][0]["message"]["content"]
     return _extract_json_block(text)

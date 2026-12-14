@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from .basemaps import list_basemaps, load_basemap_topojson
-from .connectors.ai_agent import check_ai_status, run_ai_prompt
+from .connectors.ai_agent import check_ai_status, list_provider_models, run_ai_prompt
 from .connectors.geocoder import geocode_place
 from .connectors.lipas import LIPAS_PRESET_TYPES, query_lipas_sites
 from .connectors.prh import POPULAR_TOL_CODES, search_prh_companies
@@ -257,6 +257,22 @@ class AiPromptRequest(BaseModel):
 @app.get("/api/ai/status")
 async def api_ai_status(ollamaUrl: str = Query("http://127.0.0.1:11434")) -> dict[str, Any]:
     return await check_ai_status(ollama_url=ollamaUrl)
+
+
+@app.get("/api/ai/models")
+async def api_ai_models(
+    provider: str = Query("gemini"),
+    ollamaUrl: str = Query("http://127.0.0.1:11434"),
+    x_ai_api_key: Optional[str] = Header(default=None, alias="X-AI-Api-Key"),
+) -> dict[str, Any]:
+    try:
+        return await list_provider_models(
+            provider=provider,
+            api_key=x_ai_api_key,
+            ollama_url=ollamaUrl,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Mallilistan haku epäonnistui: {exc}") from exc
 
 
 @app.post("/api/ai/generate")

@@ -73,8 +73,14 @@ def test_connector_catalogs():
 def test_ai_status_and_builtin_edit():
     r_stat = client.get("/api/ai/status")
     assert r_stat.status_code == 200
-    assert "gemini" in r_stat.json()["defaultModels"]
-    assert "ollama" in r_stat.json()["defaultModels"]
+    stat_body = r_stat.json()
+    assert "gemini" in stat_body["defaultModels"]
+    assert "ollama" in stat_body["defaultModels"]
+    assert len(stat_body["suggestedModels"]["gemini"]) >= 3
+
+    r_mod = client.get("/api/ai/models?provider=gemini")
+    assert r_mod.status_code == 200
+    assert len(r_mod.json()["models"]) >= 3
 
     sample_proj = {
         "id": "demo",

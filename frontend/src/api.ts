@@ -162,9 +162,21 @@ export const api = {
   getAiStatus: (ollamaUrl = 'http://127.0.0.1:11434') =>
     jsonFetch<{
       defaultModels: Record<string, string>;
+      suggestedModels: Record<string, string[]>;
       serverKeys: Record<string, boolean>;
       ollama: { online: boolean; url: string; models: string[] };
     }>(`/api/ai/status?ollamaUrl=${encodeURIComponent(ollamaUrl)}`),
+
+  listAiModels: (provider: string, apiKey?: string, ollamaUrl = 'http://127.0.0.1:11434') => {
+    const headers: Record<string, string> = {};
+    if (apiKey && apiKey.trim()) {
+      headers['X-AI-Api-Key'] = apiKey.trim();
+    }
+    return jsonFetch<{ provider: string; live: boolean; models: string[] }>(
+      `/api/ai/models?provider=${encodeURIComponent(provider)}&ollamaUrl=${encodeURIComponent(ollamaUrl)}`,
+      { headers }
+    );
+  },
 
   generateAiMap: (
     payload: {
