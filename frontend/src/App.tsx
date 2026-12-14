@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, FileCode2, FileImage, FileText, FolderOpen, Save } from 'lucide-react';
+import { Download, FileCode2, FileImage, FilePlus2, FileText, FolderOpen, Save } from 'lucide-react';
 import { api } from './api';
 import { MapCanvas } from './components/MapCanvas';
 import { Sidebar } from './components/Sidebar';
@@ -34,6 +34,7 @@ export function App() {
   const [basemaps, setBasemaps] = useState<BasemapMeta[]>([]);
   const [topologyCache, setTopologyCache] = useState<Record<string, any>>({});
   const [activePresetId, setActivePresetId] = useState<string>('jyvaskyla_350km');
+  const [sidebarTab, setSidebarTab] = useState<'presets' | 'data' | 'editor' | 'style'>('presets');
   const [loading, setLoading] = useState<boolean>(true);
   const [exporting, setExporting] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
@@ -81,7 +82,6 @@ export function App() {
     [ensureBasemapLoaded, notify]
   );
 
-  // Initial boot: fetch presets, basemap catalog, and load Jyväskylä 350 km live demo first!
   useEffect(() => {
     let active = true;
     (async () => {
@@ -106,6 +106,26 @@ export function App() {
     };
   }, [notify]);
 
+  const handleNewBlankMap = useCallback(() => {
+    setActivePresetId('');
+    setProject((prev) => ({
+      id: `blank-${Date.now()}`,
+      title: 'Uusi kartta-infograafi',
+      subtitle: 'Lisää dataa Lähteet- tai Data-välilehdeltä ja muotoile Tyyli-näkymässä',
+      source: 'Lähde: oma aineisto / avoin data',
+      basemap: prev.basemap,
+      projection: prev.projection,
+      theme: prev.theme,
+      customColors: prev.customColors,
+      aspectRatio: prev.aspectRatio || '16:9',
+      showGraticule: false,
+      analysisSummary: null,
+      layers: [],
+    }));
+    setSidebarTab('editor');
+    notify('Luotu uusi tyhjä kartta. Lisää piste-, reitti- tai tilastokerros.');
+  }, [notify]);
+
   const handleUpdateProject = useCallback(
     (patch: Partial<MapProject>) => {
       if (patch.basemap) {
@@ -123,13 +143,25 @@ export function App() {
     }));
   }, []);
 
+  const handleMoveLabel = useCallback((layerId: string, pointIndex: number, offset: [number, number]) => {
+    setProject((prev) => ({
+      ...prev,
+      layers: prev.layers.map((l) => {
+        if (l.id !== layerId || !l.points) return l;
+        const pts = [...l.points];
+        if (!pts[pointIndex]) return l;
+        pts[pointIndex] = { ...pts[pointIndex], labelOffset: offset };
+        return { ...l, points: pts };
+      }),
+    }));
+  }, []);
+
   const handleAddLayer = useCallback(
     (layer: MapLayer, projectPatch?: Partial<MapProject>) => {
       if (projectPatch?.basemap) {
         ensureBasemapLoaded(projectPatch.basemap).catch((err) => notify(err.message, true));
       }
       setProject((prev) => {
-        // If adding a choropleth, replace existing choropleth so colors stay unambiguous
         const baseLayers =
           layer.type === 'choropleth' ? prev.layers.filter((l) => l.type !== 'choropleth') : prev.layers;
         return {
@@ -268,6 +300,15 @@ export function App() {
 
         <div className="topbar-actions">
           <button
+            id="new-map-btn"
+            type="button"
+            className="btn-ghost"
+            title="Aloita uusi tyhjä kartta"
+            onClick={handleNewBlankMap}
+          >
+            <FilePlus2 size={14} /> Uusi
+          </button>
+          <button
             id="open-project-btn"
             type="button"
             className="btn-ghost icon-only"
@@ -336,6 +377,8 @@ export function App() {
           project={project}
           presets={presets}
           activePresetId={activePresetId}
+          activeTab={sidebarTab}
+          onTabChange={setSidebarTab}
           onSelectPreset={handleSelectPreset}
           onUpdateProject={handleUpdateProject}
           onUpdateLayer={handleUpdateLayer}
@@ -343,7 +386,13 @@ export function App() {
           onRemoveLayer={handleRemoveLayer}
           onNotify={notify}
         />
-        <MapCanvas project={project} topology={currentTopology} svgRef={svgRef} loading={loading} />
+        <MapCanvas
+          project={project}
+          topology={currentTopology}
+          svgRef={svgRef}
+          loading={loading}
+          onMoveLabel={handleMoveLabel}
+        />
       </main>
 
       {toast && (

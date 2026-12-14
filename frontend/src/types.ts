@@ -19,6 +19,8 @@ export type PaletteId =
   | 'greys'
   | 'custom';
 
+export type LabelMode = 'none' | 'auto' | 'all';
+
 export interface CustomThemeColors {
   canvasBg?: string;
   oceanBg?: string;
@@ -33,6 +35,7 @@ export interface ChoroplethRecord {
   name: string;
   value: number;
   rawKey?: string;
+  metrics?: Record<string, number>;
 }
 
 export interface MapPoint {
@@ -44,6 +47,8 @@ export interface MapPoint {
   showLabel?: boolean;
   vertical?: number;
   lifts?: number;
+  metrics?: Record<string, number>;
+  labelOffset?: [number, number];
 }
 
 export interface MapArc {
@@ -54,6 +59,7 @@ export interface MapArc {
   value: number;
   category?: string;
   curveSign?: number;
+  metrics?: Record<string, number>;
 }
 
 export interface MapLayer {
@@ -71,10 +77,23 @@ export interface MapLayer {
   fillOpacity?: number;
   strokeWidth?: number;
   dashArray?: string;
+  // Points / bubbles graphics
   sizeMode?: 'fixed' | 'proportional' | 'density';
+  sizeField?: string; // 'value' | 'vertical' | 'lifts' | custom metric key
+  pointScale?: number; // multiplier 0.4 .. 2.5
   showLabels?: boolean;
+  labelMode?: LabelMode;
+  labelFontSize?: number;
+  // Arcs graphics
+  arcCurvature?: number; // -1.0 .. 1.0 (negative bends upward/north for W->E routes)
+  arcWidthMode?: 'proportional' | 'fixed';
+  arcMaxWidth?: number; // 1.5 .. 14 px
+  showArrows?: boolean;
+  // Choropleth graphics
+  valueField?: string; // 'value' | custom metric key
   showValues?: boolean;
   unit?: string;
+  // Data payloads
   records?: ChoroplethRecord[];
   points?: MapPoint[];
   arcs?: MapArc[];

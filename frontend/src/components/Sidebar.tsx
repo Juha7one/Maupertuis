@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  ArrowLeftRight,
   Building2,
   Compass,
   Database,
@@ -14,9 +15,11 @@ import {
   RotateCcw,
   Search,
   Sparkles,
+  Table2,
   Trash2,
 } from 'lucide-react';
 import { api } from '../api';
+import { listChoroplethMetricFields, listPointMetricFields } from '../metrics';
 import {
   harmonizeLayersWithTheme,
   MAP_THEMES,
@@ -27,6 +30,7 @@ import {
 import type {
   BasemapId,
   CustomThemeColors,
+  LabelMode,
   MapLayer,
   MapProject,
   PaletteId,
@@ -35,11 +39,14 @@ import type {
   PxWebMetadata,
   ThemeId,
 } from '../types';
+import { DataEditor } from './DataEditor';
 
 interface SidebarProps {
   project: MapProject;
   presets: PresetSummary[];
   activePresetId: string;
+  activeTab?: 'presets' | 'data' | 'editor' | 'style';
+  onTabChange?: (tab: 'presets' | 'data' | 'editor' | 'style') => void;
   onSelectPreset: (presetId: string) => void;
   onUpdateProject: (patch: Partial<MapProject>) => void;
   onUpdateLayer: (layerId: string, patch: Partial<MapLayer>) => void;
@@ -64,6 +71,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   project,
   presets,
   activePresetId,
+  activeTab,
+  onTabChange,
   onSelectPreset,
   onUpdateProject,
   onUpdateLayer,
@@ -71,7 +80,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRemoveLayer,
   onNotify,
 }) => {
-  const [tab, setTab] = useState<'presets' | 'data' | 'style'>('presets');
+  const [internalTab, setInternalTab] = useState<'presets' | 'data' | 'editor' | 'style'>('presets');
+  const tab = activeTab ?? internalTab;
+  const setTab = (next: 'presets' | 'data' | 'editor' | 'style') => {
+    setInternalTab(next);
+    onTabChange?.(next);
+  };
   const [dataSource, setDataSource] = useState<DataSourceSubtab>('pxweb');
 
   // PxWeb explorer state
@@ -597,7 +611,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <aside className="studio-sidebar">
-      <nav className="sidebar-tabs" role="tablist">
+      <nav className="sidebar-tabs four-tabs" role="tablist">
         <button
           id="tab-presets"
           role="tab"
@@ -605,7 +619,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className={`sidebar-tab ${tab === 'presets' ? 'is-active' : ''}`}
           onClick={() => setTab('presets')}
         >
-          <Sparkles size={15} />
+          <Sparkles size={14} />
           <span>Esimerkit</span>
         </button>
         <button
@@ -615,8 +629,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className={`sidebar-tab ${tab === 'data' ? 'is-active' : ''}`}
           onClick={() => setTab('data')}
         >
-          <Database size={15} />
-          <span>Datalähteet</span>
+          <Database size={14} />
+          <span>Lähteet</span>
+        </button>
+        <button
+          id="tab-editor"
+          role="tab"
+          aria-selected={tab === 'editor'}
+          className={`sidebar-tab ${tab === 'editor' ? 'is-active' : ''}`}
+          onClick={() => setTab('editor')}
+        >
+          <Table2 size={14} />
+          <span>Data</span>
         </button>
         <button
           id="tab-style"
@@ -625,12 +649,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
           className={`sidebar-tab ${tab === 'style' ? 'is-active' : ''}`}
           onClick={() => setTab('style')}
         >
-          <Palette size={15} />
-          <span>Värit &amp; tyyli</span>
+          <Palette size={14} />
+          <span>Tyyli</span>
         </button>
       </nav>
 
       <div className="sidebar-scroll">
+        {/* TAB 3: INLINE DATA EDITOR */}
+        {tab === 'editor' && (
+          <DataEditor
+            project={project}
+            onUpdateLayer={onUpdateLayer}
+            onAddLayer={onAddLayer}
+            onNotify={onNotify}
+          />
+        )}
+
         {/* TAB 1: PRESETS */}
         {tab === 'presets' && (
           <section className="panel-section">
@@ -1344,8 +1378,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
                     {layer.visible && (
                       <div className="layer-controls">
-                        {layer.type === 'choropleth' ? (
+                        {layer.type === 'choropleth' && (
                           <>
+                            {listChoroplethMetricFields(layer).length > 1 && (
+                              <label className="field-label">
+                                Väriä ohjaava sarake
+                                <select
+                                  value={layer.valueField || 'value'}
+                                  onChange={(e) => onUpdateLayer(layer.id, { valueField: e.target.value })}
+                                >
+                                  {listChoroplethMetricFields(layer).map((f) => (
+                                    <option key={f.key} value={f.key}>
+                                      {f.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            )}
+
                             <select
                               value={layer.palette || 'blues'}
                               onChange={(e) => onUpdateLayer(layer.id, { palette: e.target.value as PaletteId })}
@@ -1387,8 +1437,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                   onUpdateLayer(layer.id, { scaleType: e.target.value as 'linear' | 'log' })
                                 }
                               >
-                                <option value="linear">Lineaarinen asteikko</option>
-                                <option value="log">Logaritminen asteikko</option>
+                                <option value="linear">Lineaarinen</option>
+                                <option value="log">Logaritminen</option>
                               </select>
                               {project.basemap === 'finland_maakunnat' && (
                                 <label className="checkbox-row small">
@@ -1401,8 +1451,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                 </label>
                               )}
                             </div>
+
+                            <label className="opacity-slider-wrap">
+                              <span>Peittävyys</span>
+                              <input
+                                type="range"
+                                min={0.2}
+                                max={1}
+                                step={0.05}
+                                value={layer.opacity ?? 1}
+                                onChange={(e) => onUpdateLayer(layer.id, { opacity: Number(e.target.value) })}
+                              />
+                            </label>
                           </>
-                        ) : (
+                        )}
+
+                        {layer.type !== 'choropleth' && (
                           <>
                             <div className="layer-inline-row">
                               <label className="color-pick">
@@ -1427,29 +1491,242 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               </div>
                             </div>
 
-                            <div className="layer-inline-row">
-                              <label className="opacity-slider-wrap">
-                                <span>Peittävyys</span>
-                                <input
-                                  type="range"
-                                  min={0.2}
-                                  max={1}
-                                  step={0.05}
-                                  value={layer.opacity ?? 0.9}
-                                  onChange={(e) => onUpdateLayer(layer.id, { opacity: Number(e.target.value) })}
-                                />
-                              </label>
-                              {layer.type === 'points' && layer.sizeMode !== 'density' && (
+                            {/* POINTS / BUBBLES GRAPHIC CONTROLS */}
+                            {layer.type === 'points' && (
+                              <>
+                                {layer.sizeMode !== 'density' && (
+                                  <div className="two-col-row">
+                                    <label className="field-label">
+                                      Koon muuttuja
+                                      <select
+                                        id={`size-field-${layer.id}`}
+                                        className="compact-select"
+                                        value={layer.sizeField || 'value'}
+                                        onChange={(e) =>
+                                          onUpdateLayer(layer.id, {
+                                            sizeField: e.target.value,
+                                            sizeMode: 'proportional',
+                                          })
+                                        }
+                                      >
+                                        {listPointMetricFields(layer).map((f) => (
+                                          <option key={f.key} value={f.key}>
+                                            {f.label}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </label>
+                                    <label className="field-label">
+                                      Koon tila
+                                      <select
+                                        className="compact-select"
+                                        value={layer.sizeMode || 'proportional'}
+                                        onChange={(e) =>
+                                          onUpdateLayer(layer.id, {
+                                            sizeMode: e.target.value as 'fixed' | 'proportional',
+                                          })
+                                        }
+                                      >
+                                        <option value="proportional">Arvon mukaan</option>
+                                        <option value="fixed">Tasakokoinen</option>
+                                      </select>
+                                    </label>
+                                  </div>
+                                )}
+
+                                <label className="opacity-slider-wrap">
+                                  <span>Pallon koko ({Math.round((layer.pointScale ?? 1) * 100)} %)</span>
+                                  <input
+                                    id={`point-scale-${layer.id}`}
+                                    type="range"
+                                    min={0.4}
+                                    max={2.4}
+                                    step={0.1}
+                                    value={layer.pointScale ?? 1}
+                                    onChange={(e) => onUpdateLayer(layer.id, { pointScale: Number(e.target.value) })}
+                                  />
+                                </label>
+
+                                {layer.sizeMode !== 'density' && (
+                                  <>
+                                    <div className="two-col-row">
+                                      <label className="field-label">
+                                        Nimien näyttö
+                                        <select
+                                          id={`label-mode-${layer.id}`}
+                                          className="compact-select"
+                                          value={layer.labelMode || (layer.showLabels ? 'auto' : 'none')}
+                                          onChange={(e) => {
+                                            const mode = e.target.value as LabelMode;
+                                            onUpdateLayer(layer.id, {
+                                              labelMode: mode,
+                                              showLabels: mode !== 'none',
+                                            });
+                                          }}
+                                        >
+                                          <option value="none">Piilota nimet</option>
+                                          <option value="auto">Siisti (automaattinen)</option>
+                                          <option value="all">Näytä kaikki nimet</option>
+                                        </select>
+                                      </label>
+                                      <label className="field-label">
+                                        Teksti ({layer.labelFontSize ?? 10.5} px)
+                                        <input
+                                          type="range"
+                                          min={8}
+                                          max={18}
+                                          step={0.5}
+                                          value={layer.labelFontSize ?? 10.5}
+                                          onChange={(e) =>
+                                            onUpdateLayer(layer.id, { labelFontSize: Number(e.target.value) })
+                                          }
+                                        />
+                                      </label>
+                                    </div>
+
+                                    {(layer.points ?? []).some((p) => p.labelOffset) && (
+                                      <button
+                                        type="button"
+                                        className="btn-ghost compact full-width"
+                                        onClick={() =>
+                                          onUpdateLayer(layer.id, {
+                                            points: (layer.points ?? []).map((p) => ({
+                                              ...p,
+                                              labelOffset: undefined,
+                                            })),
+                                          })
+                                        }
+                                      >
+                                        <RotateCcw size={12} /> Palauta siirretyt nimet
+                                      </button>
+                                    )}
+                                  </>
+                                )}
+                              </>
+                            )}
+
+                            {/* ARCS / ROUTES GRAPHIC CONTROLS */}
+                            {layer.type === 'arcs' && (
+                              <>
+                                <div className="layer-inline-row">
+                                  <label className="opacity-slider-wrap">
+                                    <span>
+                                      Kaarevuus ({Math.round((layer.arcCurvature ?? 0.35) * 100)} %)
+                                    </span>
+                                    <input
+                                      id={`arc-curve-${layer.id}`}
+                                      type="range"
+                                      min={-1}
+                                      max={1}
+                                      step={0.05}
+                                      value={layer.arcCurvature ?? 0.35}
+                                      onChange={(e) =>
+                                        onUpdateLayer(layer.id, { arcCurvature: Number(e.target.value) })
+                                      }
+                                    />
+                                  </label>
+                                  <button
+                                    id={`arc-flip-${layer.id}`}
+                                    type="button"
+                                    className="btn-ghost compact"
+                                    title="Käännä kaaren suunta (ylös ↔ alas)"
+                                    onClick={() => {
+                                      const curr = layer.arcCurvature ?? 0.35;
+                                      onUpdateLayer(layer.id, { arcCurvature: curr === 0 ? -0.35 : -curr });
+                                    }}
+                                  >
+                                    <ArrowLeftRight size={12} /> Käännä
+                                  </button>
+                                </div>
+
+                                <div className="two-col-row">
+                                  <label className="field-label">
+                                    Viivan paksuus
+                                    <select
+                                      id={`arc-width-mode-${layer.id}`}
+                                      className="compact-select"
+                                      value={layer.arcWidthMode || 'proportional'}
+                                      onChange={(e) =>
+                                        onUpdateLayer(layer.id, {
+                                          arcWidthMode: e.target.value as 'proportional' | 'fixed',
+                                        })
+                                      }
+                                    >
+                                      <option value="proportional">Määrän mukaan</option>
+                                      <option value="fixed">Tasapaksu</option>
+                                    </select>
+                                  </label>
+                                  <label className="field-label">
+                                    Paksuus ({(layer.arcMaxWidth ?? 5.2).toFixed(1)} px)
+                                    <input
+                                      id={`arc-max-width-${layer.id}`}
+                                      type="range"
+                                      min={1.5}
+                                      max={14}
+                                      step={0.5}
+                                      value={layer.arcMaxWidth ?? 5.2}
+                                      onChange={(e) =>
+                                        onUpdateLayer(layer.id, { arcMaxWidth: Number(e.target.value) })
+                                      }
+                                    />
+                                  </label>
+                                </div>
+
                                 <label className="checkbox-row small">
                                   <input
+                                    id={`arc-arrows-${layer.id}`}
                                     type="checkbox"
-                                    checked={Boolean(layer.showLabels)}
-                                    onChange={(e) => onUpdateLayer(layer.id, { showLabels: e.target.checked })}
+                                    checked={Boolean(layer.showArrows)}
+                                    onChange={(e) => onUpdateLayer(layer.id, { showArrows: e.target.checked })}
                                   />
-                                  <span>Nimet</span>
+                                  <span>Näytä suuntanuolet</span>
                                 </label>
-                              )}
-                            </div>
+                              </>
+                            )}
+
+                            {/* LINES / CORRIDORS GRAPHIC CONTROLS */}
+                            {layer.type === 'lines' && (
+                              <div className="two-col-row">
+                                <label className="field-label">
+                                  Paksuus ({(layer.strokeWidth ?? 2).toFixed(1)} px)
+                                  <input
+                                    type="range"
+                                    min={0.6}
+                                    max={7}
+                                    step={0.2}
+                                    value={layer.strokeWidth ?? 2}
+                                    onChange={(e) =>
+                                      onUpdateLayer(layer.id, { strokeWidth: Number(e.target.value) })
+                                    }
+                                  />
+                                </label>
+                                <label className="field-label">
+                                  Viivatyyli
+                                  <select
+                                    className="compact-select"
+                                    value={layer.dashArray || 'none'}
+                                    onChange={(e) => onUpdateLayer(layer.id, { dashArray: e.target.value })}
+                                  >
+                                    <option value="none">Yhtenäinen</option>
+                                    <option value="6,3">Katkoviiva</option>
+                                    <option value="3,3">Tiheä katko</option>
+                                    <option value="1.5,4">Pisteviiva</option>
+                                  </select>
+                                </label>
+                              </div>
+                            )}
+
+                            <label className="opacity-slider-wrap">
+                              <span>Peittävyys</span>
+                              <input
+                                type="range"
+                                min={0.2}
+                                max={1}
+                                step={0.05}
+                                value={layer.opacity ?? 0.9}
+                                onChange={(e) => onUpdateLayer(layer.id, { opacity: Number(e.target.value) })}
+                              />
+                            </label>
                           </>
                         )}
                       </div>

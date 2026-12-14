@@ -13,19 +13,25 @@ import { scaleLinear, scaleLog, scaleSqrt } from 'd3-scale';
 import { feature } from 'topojson-client';
 import { Maximize2, Minus, Plus } from 'lucide-react';
 import {
+  getPointMetricUnit,
+  getPointMetricValue,
+  getRecordMetricValue,
+} from '../metrics';
+import {
   ASPECT_RATIOS,
   formatFinnishNumber,
   makeCustomInterpolator,
   PALETTES,
   resolveTheme,
 } from '../themes';
-import type { MapLayer, MapProject } from '../types';
+import type { LabelMode, MapLayer, MapProject } from '../types';
 
 interface MapCanvasProps {
   project: MapProject;
   topology: any | null;
   svgRef: React.RefObject<SVGSVGElement | null>;
   loading?: boolean;
+  onMoveLabel?: (layerId: string, pointIndex: number, offset: [number, number]) => void;
 }
 
 interface TooltipState {
@@ -57,7 +63,6 @@ function buildProjection(
   }
 
   if (projId === 'europe' || project.basemap === 'europe') {
-    // Use MultiPoint so D3-geo spherical winding never inverts the frame to the full globe
     const europeFrame: GeoJSON.Feature<GeoJSON.MultiPoint> = {
       type: 'Feature',
       properties: {},
@@ -88,7 +93,6 @@ function buildProjection(
   }
 
   if (features.features.length > 0) {
-    // Exclude Antarctica for cleaner editorial world maps
     const filtered: GeoJSON.FeatureCollection = {
       type: 'FeatureCollection',
       features: features.features.filter((f) => String((f.properties as any)?._code) !== '010'),
@@ -100,12 +104,16 @@ function buildProjection(
 
 function makeColorScale(layer: MapLayer) {
   const records = layer.records ?? [];
+  const valueField = layer.valueField || 'value';
   const palette =
     layer.palette === 'custom'
       ? makeCustomInterpolator(layer.customMinColor || '#E7EFF4', layer.customMaxColor || '#185A70')
       : PALETTES[layer.palette && layer.palette in PALETTES ? (layer.palette as keyof typeof PALETTES) : 'blues'];
 
-  const values = records.map((r) => r.value).filter((v) => Number.isFinite(v));
+  const values = records
+    .map((r) => getRecordMetricValue(r, valueField))
+    .filter((v) => Number.isFinite(v));
+
   if (values.length === 0) {
     return {
       getColor: () => '#cccccc',
@@ -147,21 +155,40 @@ function makeColorScale(layer: MapLayer) {
   };
 }
 
-function buildCurvedArcPath(x1: number, y1: number, x2: number, y2: number, curveSign = 1): string {
+function buildCurvedArcPath(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  curvature: number
+): string {
   const dx = x2 - x1;
   const dy = y2 - y1;
   const dist = Math.hypot(dx, dy);
-  if (dist < 1) return `M${x1},${y1} L${x2},${y2}`;
+  if (dist < 1 || Math.abs(curvature) < 0.005) {
+    return `M${x1.toFixed(1)},${y1.toFixed(1)} L${x2.toFixed(1)},${y2.toFixed(1)}`;
+  }
   const midX = (x1 + x2) / 2;
   const midY = (y1 + y2) / 2;
-  // Perpendicular offset scaled gracefully by distance
-  const bend = Math.min(dist * 0.22, 95) * (curveSign || 1);
+  // Positive curvature bends right of travel vector (south for W->E); negative bends north/upward
+  const bend = Math.min(dist * 0.45, 165) * curvature;
   const cx = midX - (dy / dist) * bend;
   const cy = midY + (dx / dist) * bend;
   return `M${x1.toFixed(1)},${y1.toFixed(1)} Q${cx.toFixed(1)},${cy.toFixed(1)} ${x2.toFixed(1)},${y2.toFixed(1)}`;
 }
 
-export const MapCanvas: React.FC<MapCanvasProps> = ({ project, topology, svgRef, loading }) => {
+function effectiveLabelMode(layer: MapLayer): LabelMode {
+  if (layer.labelMode) return layer.labelMode;
+  return layer.showLabels ? 'auto' : 'none';
+}
+
+export const MapCanvas: React.FC<MapCanvasProps> = ({
+  project,
+  topology,
+  svgRef,
+  loading,
+  onMoveLabel,
+}) => {
   const theme = resolveTheme(project.theme, project.customColors);
   const ratio = ASPECT_RATIOS[project.aspectRatio || '16:9'];
   const { width, height } = ratio;
@@ -180,9 +207,16 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ project, topology, svgRef,
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
   const dragStart = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
+  const labelDrag = useRef<{
+    layerId: string;
+    pointIndex: number;
+    startClientX: number;
+    startClientY: number;
+    origDx: number;
+    origDy: number;
+  } | null>(null);
   const [tooltip, setTooltip] = useState<TooltipState | null>(null);
 
-  // Reset pan/zoom whenever basemap or project id changes
   const projectKey = `${project.id}:${project.basemap}:${project.projection}:${project.aspectRatio}`;
   const prevKey = useRef(projectKey);
   if (prevKey.current !== projectKey) {
@@ -197,8 +231,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ project, topology, svgRef,
     }
     const firstKey = Object.keys(topology.objects)[0];
     if (!firstKey) return { type: 'FeatureCollection', features: [] };
-    const fc = feature(topology, topology.objects[firstKey]) as unknown as GeoJSON.FeatureCollection;
-    return fc;
+    return feature(topology, topology.objects[firstKey]) as unknown as GeoJSON.FeatureCollection;
   }, [topology]);
 
   const projection = useMemo(
@@ -208,7 +241,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ project, topology, svgRef,
 
   const pathGen = useMemo(() => geoPath(projection), [projection]);
 
-  // Active choropleth layer (first visible choropleth controls polygon fills)
   const activeChoropleth = useMemo(
     () => project.layers.find((l) => l.visible && l.type === 'choropleth' && (l.records?.length ?? 0) > 0) || null,
     [project.layers]
@@ -217,8 +249,9 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ project, topology, svgRef,
   const choroplethMap = useMemo(() => {
     const map = new Map<string, { value: number; name: string }>();
     if (activeChoropleth?.records) {
+      const vf = activeChoropleth.valueField || 'value';
       for (const r of activeChoropleth.records) {
-        map.set(String(r.code), { value: r.value, name: r.name });
+        map.set(String(r.code), { value: getRecordMetricValue(r, vf), name: r.name });
       }
     }
     return map;
@@ -229,7 +262,6 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ project, topology, svgRef,
     [activeChoropleth]
   );
 
-  // Collect visible non-choropleth layers for legend swatches
   const legendEntries = useMemo(() => {
     return project.layers
       .filter((l) => l.visible && l.type !== 'choropleth')
@@ -242,39 +274,109 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ project, topology, svgRef,
       }));
   }, [project.layers, theme.accent]);
 
-  // Collision-aware label filter so editorial maps stay crisp and readable
+  // Labels with support for labelMode ('none' | 'auto' | 'all'), custom font size, and drag offsets!
   const renderedLabels = useMemo(() => {
-    const accepted: { x: number; y: number; text: string; highlight?: boolean; key: string }[] = [];
-    const pointLayers = project.layers.filter((l) => l.visible && l.type === 'points' && l.showLabels);
+    const accepted: {
+      x: number;
+      y: number;
+      dx: number;
+      dy: number;
+      text: string;
+      highlight?: boolean;
+      fontSize: number;
+      layerId: string;
+      pointIndex: number;
+      key: string;
+    }[] = [];
+
+    const pointLayers = project.layers.filter((l) => l.visible && l.type === 'points');
 
     for (const layer of pointLayers) {
-      const pts = [...(layer.points ?? [])].sort(
-        (a, b) => (b.highlight ? 1e9 : b.value ?? 0) - (a.highlight ? 1e9 : a.value ?? 0)
+      const mode = effectiveLabelMode(layer);
+      if (mode === 'none') continue;
+
+      const sizeField = layer.sizeField || 'value';
+      const fontSize = layer.labelFontSize ?? 10.5;
+      const indexed = (layer.points ?? []).map((pt, idx) => ({ pt, idx }));
+      indexed.sort(
+        (a, b) =>
+          (b.pt.highlight ? 1e9 : getPointMetricValue(b.pt, sizeField)) -
+          (a.pt.highlight ? 1e9 : getPointMetricValue(a.pt, sizeField))
       );
-      for (const pt of pts) {
-        if (pt.showLabel === false) continue;
+
+      for (const { pt, idx } of indexed) {
+        if (mode === 'auto' && pt.showLabel === false) continue;
         const coords = projection([pt.lon, pt.lat]);
         if (!coords) continue;
         const [x, y] = coords;
         if (x < mapBox.x - 10 || x > mapBox.x + mapBox.w + 10 || y < mapBox.y - 10 || y > mapBox.y + mapBox.h + 10) {
           continue;
         }
-        const overlaps = accepted.some((a) => Math.abs(a.x - x) < 58 && Math.abs(a.y - y) < 15);
-        if (!overlaps || pt.highlight) {
-          accepted.push({ x, y, text: pt.name, highlight: pt.highlight, key: `${layer.id}-${pt.name}-${x.toFixed(0)}` });
+        const [dx, dy] = pt.labelOffset ?? [0, 0];
+        const lx = x + dx;
+        const ly = y + dy;
+
+        if (mode === 'auto' && !pt.highlight && !pt.labelOffset) {
+          const overlaps = accepted.some((a) => Math.abs(a.x + a.dx - lx) < 54 && Math.abs(a.y + a.dy - ly) < 14);
+          if (overlaps) continue;
         }
+
+        accepted.push({
+          x,
+          y,
+          dx,
+          dy,
+          text: pt.name,
+          highlight: pt.highlight,
+          fontSize: pt.highlight ? fontSize + 1.5 : fontSize,
+          layerId: layer.id,
+          pointIndex: idx,
+          key: `${layer.id}-${idx}`,
+        });
       }
     }
     return accepted;
   }, [project.layers, projection, mapBox.x, mapBox.y, mapBox.w, mapBox.h]);
 
   const handleMouseDown = (e: React.MouseEvent<SVGSVGElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || labelDrag.current) return;
     setDragging(true);
     dragStart.current = { x: e.clientX, y: e.clientY, px: pan.x, py: pan.y };
   };
 
+  const handleLabelMouseDown = (
+    e: React.MouseEvent<SVGTextElement>,
+    layerId: string,
+    pointIndex: number,
+    origDx: number,
+    origDy: number
+  ) => {
+    if (!onMoveLabel || e.button !== 0) return;
+    e.stopPropagation();
+    labelDrag.current = {
+      layerId,
+      pointIndex,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      origDx,
+      origDy,
+    };
+  };
+
   const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (labelDrag.current && onMoveLabel && svgRef.current) {
+      const rect = svgRef.current.getBoundingClientRect();
+      const scaleX = width / Math.max(rect.width, 1);
+      const scaleY = height / Math.max(rect.height, 1);
+      const dScreenX = (e.clientX - labelDrag.current.startClientX) * scaleX / zoom;
+      const dScreenY = (e.clientY - labelDrag.current.startClientY) * scaleY / zoom;
+      onMoveLabel(labelDrag.current.layerId, labelDrag.current.pointIndex, [
+        Math.round((labelDrag.current.origDx + dScreenX) * 10) / 10,
+        Math.round((labelDrag.current.origDy + dScreenY) * 10) / 10,
+      ]);
+      return;
+    }
+
     if (!dragging || !dragStart.current) return;
     const dx = e.clientX - dragStart.current.x;
     const dy = e.clientY - dragStart.current.y;
@@ -284,9 +386,11 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ project, topology, svgRef,
   const stopDrag = () => {
     setDragging(false);
     dragStart.current = null;
+    labelDrag.current = null;
   };
 
   const showTip = (e: React.MouseEvent, title: string, detail: string) => {
+    if (labelDrag.current) return;
     const rect = e.currentTarget.closest('.canvas-stage')?.getBoundingClientRect();
     if (!rect) return;
     setTooltip({
@@ -316,6 +420,19 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ project, topology, svgRef,
     (colorInfo ? 64 : 0) +
     (legendEntries.length > 0 ? Math.min(legendEntries.length, 6) * 20 + 18 : 0) +
     (colorInfo && legendEntries.length > 0 ? 10 : 0);
+
+  // Collect arrowhead marker definitions for arc layers with showArrows enabled
+  const arrowDefs = useMemo(() => {
+    return project.layers
+      .filter((l) => l.visible && l.type === 'arcs' && l.showArrows)
+      .flatMap((l) => {
+        const list = [{ id: `arrow-${l.id}`, color: adaptColor(l.color, '#0F5C78') }];
+        if (l.secondaryColor) {
+          list.push({ id: `arrow-${l.id}-sec`, color: adaptColor(l.secondaryColor, '#C85A32') });
+        }
+        return list;
+      });
+  }, [project.layers, project.theme]);
 
   return (
     <div className="canvas-stage" onMouseLeave={() => { stopDrag(); setTooltip(null); }}>
@@ -380,6 +497,21 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ project, topology, svgRef,
                 <stop key={i} offset={`${(i / (arr.length - 1)) * 100}%`} stopColor={hex} />
               ))}
             </linearGradient>
+            {arrowDefs.map((ad) => (
+              <marker
+                key={ad.id}
+                id={ad.id}
+                viewBox="0 0 10 10"
+                refX="8"
+                refY="5"
+                markerWidth="5"
+                markerHeight="5"
+                orient="auto-start-reverse"
+                markerUnits="strokeWidth"
+              >
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill={ad.color} />
+              </marker>
+            ))}
           </defs>
 
           {/* Outer archival canvas background */}
@@ -456,6 +588,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ project, topology, svgRef,
 
                   const rec = choroplethMap.get(code);
                   const fill = rec && colorInfo ? colorInfo.getColor(rec.value) : theme.landFill;
+                  const fillOp = rec && activeChoropleth?.opacity !== undefined ? activeChoropleth.opacity : 1;
                   const d = pathGen(feat);
                   if (!d) return null;
 
@@ -464,6 +597,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ project, topology, svgRef,
                       key={code + '-' + idx}
                       d={d}
                       fill={fill}
+                      fillOpacity={fillOp}
                       stroke={theme.landStroke}
                       strokeWidth={(project.basemap === 'finland_kunnat' ? 0.5 : 0.9) / zoom}
                       className="map-region-path"
@@ -545,7 +679,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ project, topology, svgRef,
                   .map((layer) => {
                     const arcs = layer.arcs ?? [];
                     const maxVal = Math.max(...arcs.map((a) => a.value || 1), 1);
-                    const widthScale = scaleSqrt().domain([0, maxVal]).range([1.1, 5.2]);
+                    const maxW = layer.arcMaxWidth ?? 5.2;
+                    const minW = Math.max(0.8, maxW * 0.2);
+                    const widthScale = scaleSqrt().domain([0, maxVal]).range([minW, maxW]);
+                    const widthMode = layer.arcWidthMode || 'proportional';
 
                     return (
                       <g key={layer.id} opacity={layer.opacity ?? 0.85}>
@@ -553,12 +690,22 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ project, topology, svgRef,
                           const p1 = projection(arc.from);
                           const p2 = projection(arc.to);
                           if (!p1 || !p2) return null;
-                          const d = buildCurvedArcPath(p1[0], p1[1], p2[0], p2[1], arc.curveSign ?? 1);
-                          const strokeColor =
-                            arc.category === 'Kotimaa' && layer.secondaryColor
-                              ? layer.secondaryColor
-                              : adaptColor(layer.color, '#0F5C78');
-                          const sw = widthScale(arc.value || 1) / zoom;
+
+                          const curvature =
+                            layer.arcCurvature !== undefined
+                              ? layer.arcCurvature
+                              : 0.42 * (arc.curveSign ?? 1);
+
+                          const d = buildCurvedArcPath(p1[0], p1[1], p2[0], p2[1], curvature);
+                          const isSec = arc.category === 'Kotimaa' && Boolean(layer.secondaryColor);
+                          const strokeColor = isSec
+                            ? adaptColor(layer.secondaryColor, '#C85A32')
+                            : adaptColor(layer.color, '#0F5C78');
+                          const sw =
+                            (widthMode === 'fixed' ? maxW * 0.5 : widthScale(arc.value || 1)) / zoom;
+                          const markerId = layer.showArrows
+                            ? `url(#arrow-${layer.id}${isSec ? '-sec' : ''})`
+                            : undefined;
 
                           return (
                             <path
@@ -568,6 +715,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ project, topology, svgRef,
                               stroke={strokeColor}
                               strokeWidth={sw}
                               strokeLinecap="round"
+                              markerEnd={markerId}
                               className="map-arc-path"
                               onMouseMove={(e) =>
                                 showTip(
@@ -591,11 +739,14 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ project, topology, svgRef,
                   .filter((l) => l.visible && l.type === 'points' && (l.points?.length ?? 0) > 0)
                   .map((layer) => {
                     const pts = layer.points ?? [];
-                    const maxVal = Math.max(...pts.map((p) => p.value ?? 1), 1);
+                    const sizeField = layer.sizeField || 'value';
+                    const metricUnit = getPointMetricUnit(layer, sizeField);
+                    const pScale = layer.pointScale ?? 1.0;
+                    const maxVal = Math.max(...pts.map((p) => getPointMetricValue(p, sizeField)), 1);
                     const rScale =
                       layer.sizeMode === 'density'
-                        ? scaleSqrt().domain([0, maxVal]).range([1.3, 6.2])
-                        : scaleSqrt().domain([0, maxVal]).range([3.2, 13.5]);
+                        ? scaleSqrt().domain([0, maxVal]).range([1.3 * pScale, 6.2 * pScale])
+                        : scaleSqrt().domain([0, maxVal]).range([3.2 * pScale, 13.5 * pScale]);
 
                     return (
                       <g key={layer.id} opacity={layer.opacity ?? 0.92}>
@@ -603,10 +754,11 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ project, topology, svgRef,
                           const coords = projection([pt.lon, pt.lat]);
                           if (!coords) return null;
                           const [x, y] = coords;
+                          const metricVal = getPointMetricValue(pt, sizeField);
                           const r =
                             layer.sizeMode === 'fixed'
-                              ? (pt.highlight ? 5.5 : 3.4) / zoom
-                              : rScale(pt.value ?? 1) / zoom;
+                              ? (pt.highlight ? 5.5 : 3.4) * pScale / zoom
+                              : Math.max(1.5, rScale(metricVal)) / zoom;
                           const fill = pt.highlight ? '#C85A32' : adaptColor(layer.color, '#1E6F8C');
 
                           return (
@@ -619,17 +771,21 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ project, topology, svgRef,
                               stroke={layer.sizeMode === 'density' ? 'none' : theme.canvasBg}
                               strokeWidth={(pt.highlight ? 2.0 : 1.1) / zoom}
                               className="map-point-circle"
-                              onMouseMove={(e) =>
-                                showTip(
-                                  e,
-                                  pt.name,
-                                  pt.value !== undefined
-                                    ? `${formatFinnishNumber(pt.value)}${layer.unit ? ' ' + layer.unit : ''}${
-                                        pt.vertical ? ` · korkeusero ${pt.vertical} m` : ''
-                                      }`
-                                    : ''
-                                )
-                              }
+                              onMouseMove={(e) => {
+                                const parts: string[] = [];
+                                if (metricVal > 0 || pt.value !== undefined) {
+                                  parts.push(
+                                    `${formatFinnishNumber(metricVal)}${metricUnit ? ' ' + metricUnit : ''}`
+                                  );
+                                }
+                                if (sizeField !== 'vertical' && pt.vertical) {
+                                  parts.push(`korkeusero ${pt.vertical} m`);
+                                }
+                                if (sizeField !== 'value' && pt.value && layer.unit) {
+                                  parts.push(`${formatFinnishNumber(pt.value)} ${layer.unit}`);
+                                }
+                                showTip(e, pt.name, parts.join(' · '));
+                              }}
                               onMouseLeave={() => setTooltip(null)}
                             />
                           );
@@ -672,21 +828,24 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ project, topology, svgRef,
                 </g>
               )}
 
-              {/* Point & city labels */}
+              {/* Point & city labels — draggable directly on the canvas! */}
               <g id="layer-labels">
                 {renderedLabels.map((lbl) => (
                   <text
                     key={lbl.key}
-                    x={lbl.x + (lbl.highlight ? 8 : 6) / zoom}
-                    y={lbl.y + 3.5 / zoom}
+                    x={lbl.x + lbl.dx + (lbl.highlight ? 8 : 6) / zoom}
+                    y={lbl.y + lbl.dy + 3.5 / zoom}
                     fontFamily="Plus Jakarta Sans, system-ui, sans-serif"
-                    fontSize={(lbl.highlight ? 12 : 10.5) / zoom}
+                    fontSize={lbl.fontSize / zoom}
                     fontWeight={lbl.highlight ? 700 : 500}
                     fill={theme.labelColor}
                     stroke={theme.labelHalo}
                     strokeWidth={3 / zoom}
                     paintOrder="stroke"
-                    pointerEvents="none"
+                    className={onMoveLabel ? 'draggable-map-label' : undefined}
+                    onMouseDown={(e) =>
+                      handleLabelMouseDown(e, lbl.layerId, lbl.pointIndex, lbl.dx, lbl.dy)
+                    }
                   >
                     {lbl.text}
                   </text>
@@ -695,7 +854,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({ project, topology, svgRef,
             </g>
           </g>
 
-          {/* Spatial analysis KPI callout box (embedded in SVG for crisp export!) */}
+          {/* Spatial analysis KPI callout box */}
           {project.analysisSummary?.populationInside && (
             <g id="layer-kpi" transform={`translate(${mapBox.x + 16}, ${mapBox.y + 16})`}>
               <rect
