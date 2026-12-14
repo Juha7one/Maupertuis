@@ -263,15 +263,42 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   );
 
   const legendEntries = useMemo(() => {
-    return project.layers
-      .filter((l) => l.visible && l.type !== 'choropleth')
-      .map((l) => ({
-        id: l.id,
-        name: l.name,
-        type: l.type,
-        color: l.color || theme.accent,
-        dashArray: l.dashArray,
-      }));
+    const entries: { id: string; name: string; type: MapLayer['type']; color: string; dashArray?: string }[] = [];
+    for (const l of project.layers) {
+      if (!l.visible || l.type === 'choropleth') continue;
+      if (l.negativeColor && l.type === 'points') {
+        const rawLabel =
+          l.sizeField && l.sizeField !== 'value'
+            ? l.sizeField === 'vertical'
+              ? 'Korkeusero (m)'
+              : l.sizeField === 'lifts'
+              ? 'Hissit'
+              : l.sizeField
+            : l.name;
+        const shortBase = rawLabel.length > 24 ? rawLabel.slice(0, 23).trimEnd() + '…' : rawLabel;
+        entries.push({
+          id: `${l.id}-pos`,
+          name: `${shortBase} ≥ 0`,
+          type: l.type,
+          color: l.color || theme.accent,
+        });
+        entries.push({
+          id: `${l.id}-neg`,
+          name: `${shortBase} < 0`,
+          type: l.type,
+          color: l.negativeColor,
+        });
+      } else {
+        entries.push({
+          id: l.id,
+          name: l.name,
+          type: l.type,
+          color: l.color || theme.accent,
+          dashArray: l.dashArray,
+        });
+      }
+    }
+    return entries;
   }, [project.layers, theme.accent]);
 
   // Labels with support for labelMode ('none' | 'auto' | 'all'), custom font size, and drag offsets!
@@ -300,8 +327,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
       const indexed = (layer.points ?? []).map((pt, idx) => ({ pt, idx }));
       indexed.sort(
         (a, b) =>
-          (b.pt.highlight ? 1e9 : getPointMetricValue(b.pt, sizeField)) -
-          (a.pt.highlight ? 1e9 : getPointMetricValue(a.pt, sizeField))
+          (b.pt.highlight ? 1e9 : Math.abs(getPointMetricValue(b.pt, sizeField))) -
+          (a.pt.highlight ? 1e9 : Math.abs(getPointMetricValue(a.pt, sizeField)))
       );
 
       for (const { pt, idx } of indexed) {
@@ -742,7 +769,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                     const sizeField = layer.sizeField || 'value';
                     const metricUnit = getPointMetricUnit(layer, sizeField);
                     const pScale = layer.pointScale ?? 1.0;
-                    const maxVal = Math.max(...pts.map((p) => getPointMetricValue(p, sizeField)), 1);
+                    const maxVal = Math.max(...pts.map((p) => Math.abs(getPointMetricValue(p, sizeField))), 1);
                     const rScale =
                       layer.sizeMode === 'density'
                         ? scaleSqrt().domain([0, maxVal]).range([1.3 * pScale, 6.2 * pScale])
@@ -755,11 +782,17 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                           if (!coords) return null;
                           const [x, y] = coords;
                           const metricVal = getPointMetricValue(pt, sizeField);
+                          const absVal = Math.abs(metricVal);
                           const r =
                             layer.sizeMode === 'fixed'
                               ? (pt.highlight ? 5.5 : 3.4) * pScale / zoom
-                              : Math.max(1.5, rScale(metricVal)) / zoom;
-                          const fill = pt.highlight ? '#C85A32' : adaptColor(layer.color, '#1E6F8C');
+                              : Math.max(2.0, rScale(absVal)) / zoom;
+                          const isNeg = Boolean(layer.negativeColor) && metricVal < 0;
+                          const fill = isNeg
+                            ? layer.negativeColor!
+                            : pt.highlight
+                            ? '#C85A32'
+                            : adaptColor(layer.color, '#1E6F8C');
 
                           return (
                             <circle
@@ -773,7 +806,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                               className="map-point-circle"
                               onMouseMove={(e) => {
                                 const parts: string[] = [];
-                                if (metricVal > 0 || pt.value !== undefined) {
+                                if (metricVal !== 0 || pt.value !== undefined) {
                                   parts.push(
                                     `${formatFinnishNumber(metricVal)}${metricUnit ? ' ' + metricUnit : ''}`
                                   );

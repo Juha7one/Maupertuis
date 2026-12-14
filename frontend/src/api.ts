@@ -159,21 +159,30 @@ export const api = {
   },
 
   // AI Cartographer
-  getAiStatus: (ollamaUrl = 'http://127.0.0.1:11434') =>
-    jsonFetch<{
+  getAiStatus: (ollamaUrl?: string) => {
+    const qs =
+      ollamaUrl && ollamaUrl !== 'http://127.0.0.1:11434'
+        ? `?ollamaUrl=${encodeURIComponent(ollamaUrl)}`
+        : '';
+    return jsonFetch<{
       defaultModels: Record<string, string>;
       suggestedModels: Record<string, string[]>;
       serverKeys: Record<string, boolean>;
       ollama: { online: boolean; url: string; models: string[] };
-    }>(`/api/ai/status?ollamaUrl=${encodeURIComponent(ollamaUrl)}`),
+    }>(`/api/ai/status${qs}`);
+  },
 
-  listAiModels: (provider: string, apiKey?: string, ollamaUrl = 'http://127.0.0.1:11434') => {
+  listAiModels: (provider: string, apiKey?: string, ollamaUrl?: string) => {
     const headers: Record<string, string> = {};
     if (apiKey && apiKey.trim()) {
       headers['X-AI-Api-Key'] = apiKey.trim();
     }
+    const sp = new URLSearchParams({ provider });
+    if (provider === 'ollama' && ollamaUrl && ollamaUrl !== 'http://127.0.0.1:11434') {
+      sp.set('ollamaUrl', ollamaUrl);
+    }
     return jsonFetch<{ provider: string; live: boolean; models: string[] }>(
-      `/api/ai/models?provider=${encodeURIComponent(provider)}&ollamaUrl=${encodeURIComponent(ollamaUrl)}`,
+      `/api/ai/models?${sp.toString()}`,
       { headers }
     );
   },

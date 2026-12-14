@@ -69,6 +69,7 @@ export interface MapLayer {
   visible: boolean;
   color?: string;
   secondaryColor?: string;
+  negativeColor?: string;
   palette?: PaletteId;
   customMinColor?: string;
   customMaxColor?: string;

@@ -47,7 +47,8 @@ export function getPointMetricUnit(layer: MapLayer, field = 'value'): string {
   if (field === 'vertical') return 'm';
   if (field === 'lifts') return 'hissiä';
   if (field === 'value') return layer.unit || '';
-  return '';
+  const match = field.match(/\(([^)]+)\)\s*$/);
+  return match ? match[1] : '';
 }
 
 export function getRecordMetricValue(rec: ChoroplethRecord, field = 'value'): number {

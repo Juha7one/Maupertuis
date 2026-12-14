@@ -1548,6 +1548,36 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                 </label>
 
                                 {layer.sizeMode !== 'density' && (
+                                  <div className="layer-inline-row">
+                                    <label className="checkbox-row small">
+                                      <input
+                                        id={`neg-color-toggle-${layer.id}`}
+                                        type="checkbox"
+                                        checked={Boolean(layer.negativeColor)}
+                                        onChange={(e) =>
+                                          onUpdateLayer(layer.id, {
+                                            negativeColor: e.target.checked ? '#C0392B' : undefined,
+                                          })
+                                        }
+                                      />
+                                      <span>Negatiivinen (&lt; 0) väri</span>
+                                    </label>
+                                    {layer.negativeColor && (
+                                      <label className="color-pick">
+                                        <input
+                                          id={`neg-color-picker-${layer.id}`}
+                                          type="color"
+                                          value={layer.negativeColor}
+                                          onChange={(e) =>
+                                            onUpdateLayer(layer.id, { negativeColor: e.target.value })
+                                          }
+                                        />
+                                      </label>
+                                    )}
+                                  </div>
+                                )}
+
+                                {layer.sizeMode !== 'density' && (
                                   <>
                                     <div className="two-col-row">
                                       <label className="field-label">

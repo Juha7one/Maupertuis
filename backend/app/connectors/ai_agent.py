@@ -90,7 +90,8 @@ Palauta AINOASTAAN validi JSON-objekti tässä muodossa:
     "labelMode": "none | auto | all",
     "labelFontSize": 11,
     "palette": "greens | blues | terracotta | warm-amber | diverging-brown-teal | diverging-red-blue | viridis | greys",
-    "layerColor": "#185A70"
+    "layerColor": "#185A70",
+    "negativeColor": "#C0392B"
   }
 }
 
@@ -98,23 +99,23 @@ Käytettävissä olevat toiminnot (action + params):
 1. "tulli_uljas": Suomen ulkomaankauppa tuoteryhmittäin (Tulli Uljas API, aito viranomaisdata).
    params: { "cn": "0406", "year": 2024, "scope": "europe" | "world" }
    Esimerkkejä CN4-koodeista: 0406=juusto, 4407=sahatavara, 4802=paperi, 0901=kahvi, 2203=olut, 8703=henkilöautot, 0302=kala, 8517=puhelimet/verkkolaitteet, 7219=teräs, 2710=polttoaineet.
-2. "lipas": Suomen liikunta- ja ulkoilupaikat (LIPAS v2 API, aito data).
+2. "lipas": Suomen liikunta- ja ulkoilupaikat (LIPAS v2 API, aito data — sijainti, rinteet, hissit, korkeusero).
    params: { "typeCode": 4110, "search": "" }
    Tyyppikoodit: 4110=hiihtokeskukset, 3110=uimahallit, 2520=jäähallit, 1360=golfkentät, 204=laavut/kodat, 202=uimarannat, 1540=yleisurheilukentät, 4310=hyppyrimäet.
-3. "prh": Suomalaiset yritykset (PRH/YTJ API v3, aito data).
+3. "prh": Suomalaiset yritykset (PRH/YTJ API v3, aito data — nimi, Y-tunnus, kunta, toimiala; EI tilinpäätöslukuja!).
    params: { "tol": "11050", "name": "", "location": "", "mode": "choropleth" | "points" }
    TOL-esimerkkejä: 11050=panimot, 62010=ohjelmistot, 56101=ravintolat, 10510=meijerit/juusto, 16100=sahat, 02200=puunkorjuu, 41200=rakentaminen.
 4. "radius_population": Metrimittainen säde + oikea 5x5 km väestöruutulaskenta (Tilastokeskus WFS).
    params: { "placeName": "Tampere", "radiusKm": 200 }
 5. "preset": Valmiit rikkaat esimerkit.
    params: { "presetId": "kittila_flights | finland_ski_resorts | finland_logging_2025 | cheese_trade_2024 | jyvaskyla_350km | statfin_population_2025" }
-6. "custom_points": Jos aiheelle ei ole rajapintaa (esim. Suomen suurimmat järvet, satamat, yliopistot), listaa paikat ja arvot; taustapalvelu geokoodaa ne automaattisesti!
-   params: { "title": "...", "subtitle": "...", "basemap": "finland_maakunnat | europe | world", "unit": "...", "points": [{"name": "Helsinki", "placeQuery": "Helsinki, Finland", "value": 100}] }
+6. "custom_points": Jos aiheelle tai pyydetylle mittarille EI ole ilmaista rajapintaa (esim. yritysten/hiihtokeskusten LIIKEVOITTO, tulos, liikevaihto, kävijämäärä, suurimmat järvet, satamat), käytä tätä! Listaa kohteet ja arvot (myös negatiiviset luvut sallittu!); taustapalvelu geokoodaa ne automaattisesti. Aseta tarvittaessa style.layerColor (esim. "#1F6344") ja style.negativeColor (esim. "#C0392B"), ja kerro reply-tekstissä selkeästi, että ilmaisista rajapinnoista ei löydy tilinpäätöslukuja joten luvut ovat arvioita/luonnos, jota käyttäjä voi muokata Data-välilehdellä.
+   params: { "title": "...", "subtitle": "...", "basemap": "finland_maakunnat | europe | world", "unit": "t€", "points": [{"name": "Levi", "placeQuery": "Levi, Kittilä, Finland", "value": 4200}, {"name": "Esimerkki", "placeQuery": "...", "value": -150}] }
 7. "custom_routes": Reitti- tai lentokartta (esim. lennot Rovaniemelle tai laivareitit); taustapalvelu geokoodaa lähtö- ja kohdepaikat!
    params: { "title": "...", "subtitle": "...", "basemap": "europe | world | finland_maakunnat", "unit": "vuoroa/vk", "routes": [{"fromName": "Lontoo", "fromQuery": "London, UK", "toName": "Rovaniemi", "toQuery": "Rovaniemi, Finland", "value": 10}] }
-8. "edit_current": Muokkaa vain parhaillaan auki olevan kartan tyyliä, kaarevuutta, nuolia, nimiä, teemaa, kuplan mittaria tai otsikoita (käytä "style"-kenttää!).
+8. "edit_current": Muokkaa vain parhaillaan auki olevan kartan tyyliä, kaarevuutta, nuolia, nimiä, teemaa, kuplan mittaria, negatiivisten arvojen väriä tai otsikoita (käytä "style"-kenttää!).
 
-Jätä "style"-kenttään vain ne avaimet, joita pyyntö koskee. Jos käyttäjä pyytää kaartamaan viivoja ylöspäin, aseta arcCurvature negatiiviseksi (esim. -0.35), alaspäin positiiviseksi (0.35) tai suoraksi (0).
+Jätä "style"-kenttään vain ne avaimet, joita pyyntö koskee. Jos käyttäjä pyytää kaartamaan viivoja ylöspäin, aseta arcCurvature negatiiviseksi (esim. -0.35), alaspäin positiiviseksi (0.35) tai suoraksi (0). Jos käyttäjä pyytää negatiivisille arvoille eri värin, aseta style.negativeColor (esim. "#C0392B") ja style.layerColor (esim. "#1F6344").
 """
 
 
@@ -482,6 +483,46 @@ def _builtin_parse_prompt(prompt: str) -> dict[str, Any]:
             "style": style,
         }
 
+    if any(k in low for k in ("negatiiv", "tappio", "miinus")):
+        style["negativeColor"] = "#C0392B"
+        if "layerColor" not in style:
+            style["layerColor"] = "#1F6344"
+
+    # Detect ski resorts + non-open financial/business metric (liikevoitto, liikevaihto, tulos, kävijämäärä)
+    metric_match = None
+    for kw, label, unit in (
+        ("liikevoitto", "Liikevoitto (t€)", "t€"),
+        ("tulos", "Tulos (t€)", "t€"),
+        ("liikevaihto", "Liikevaihto (M€)", "M€"),
+        ("kävijä", "Kävijämäärä", "kävijää"),
+    ):
+        if kw in low:
+            metric_match = (label, unit)
+            break
+
+    if metric_match and any(k in low for k in ("hiihtokesku", "laskettelu")):
+        m_label, m_unit = metric_match
+        return {
+            "reply": (
+                f"Ilmaisissa avoimissa rajapinnoissa (LIPAS, PRH/YTJ) ei julkaista yritysten {m_label.lower()}-lukuja. "
+                f"Hain hiihtokeskusten oikeat sijainnit LIPAS-rajapinnasta ja loin valmiin '{m_label}'-sarakkeen "
+                f"havainnearvoilla (vihreä ≥ 0, punainen < 0). Voit syöttää tai liittää tarkat tilinpäätösluvut "
+                f"suoraan Excelistä Data-välilehdellä!"
+            ),
+            "action": "lipas_custom_metric",
+            "params": {
+                "typeCode": 4110,
+                "metricName": m_label,
+                "unit": m_unit,
+                "signed": m_unit == "t€",
+            },
+            "style": {
+                "layerColor": "#1F6344",
+                "negativeColor": "#C0392B",
+                **style,
+            },
+        }
+
     # 3. LIPAS sports & recreation
     lipas_keywords = [
         (("hiihtokesku", "laskettelu"), 4110, "Hiihto- ja laskettelukeskukset"),
@@ -609,6 +650,8 @@ def _apply_style_patch(project: dict[str, Any], style: dict[str, Any]) -> dict[s
                 layer["labelFontSize"] = float(style["labelFontSize"])
             if style.get("layerColor") and layer.get("sizeMode") != "density":
                 layer["color"] = style["layerColor"]
+            if style.get("negativeColor") and layer.get("sizeMode") != "density":
+                layer["negativeColor"] = style["negativeColor"]
 
         elif ltype == "choropleth":
             if style.get("palette"):
@@ -696,6 +739,83 @@ async def execute_ai_plan(
             ],
         }
         steps_done.append(f"Tulli Uljas CN {res['cnCode']} ({year}): {res['partnerCount']} maata")
+
+    elif action == "lipas_custom_metric":
+        tcode = int(params.get("typeCode") or 4110)
+        metric_name = str(params.get("metricName") or "Liikevoitto (t€)")
+        unit = str(params.get("unit") or "t€")
+        signed = bool(params.get("signed", True))
+        res = await query_lipas_sites(type_code=tcode, search="", limit=120)
+
+        # Attach illustrative editable custom metric (mix of positive & negative values for visual demo; user edits in Data tab)
+        demo_profit_hints = {
+            "levi": 4800,
+            "ruka": 3600,
+            "ylläs": 2100,
+            "himos": 1450,
+            "tahko": 680,
+            "pyhä": 920,
+            "saariselkä": 420,
+            "vuokatti": 540,
+            "iso-syöte": 310,
+            "sappee": 490,
+            "messilä": 180,
+            "salla": -140,
+            "suomu": -380,
+            "koli": -220,
+            "ellivuori": -110,
+            "paljakka": -260,
+            "ukkohalla": -190,
+            "vihti": 210,
+            "talma": 290,
+            "laajis": -95,
+            "riihivuori": -160,
+        }
+        pts = []
+        for idx, pt in enumerate(res["points"]):
+            name_l = pt["name"].lower()
+            val = None
+            for stem, hval in demo_profit_hints.items():
+                if stem in name_l:
+                    val = float(hval if signed else abs(hval))
+                    break
+            if val is None:
+                # Small illustrative values for remaining sites so every site has an editable cell
+                base = max(20.0, float(pt.get("value", 3)) * 25.0)
+                val = -base if (signed and idx % 3 == 2) else base
+            pts.append({
+                **pt,
+                "metrics": {**(pt.get("metrics") or {}), metric_name: round(val, 1)},
+            })
+
+        project = {
+            "id": f"ai-lipas-metric-{tcode}",
+            "title": f"Suomen hiihtokeskukset — {metric_name}",
+            "subtitle": f"Sijainnit LIPAS-rajapinnasta · {metric_name}: havainnearvot (vihreä ≥ 0, punainen < 0) — muokkaa Data-välilehdellä",
+            "source": "Lähteet: LIPAS v2 API (sijainnit, CC BY 4.0) · Talousluvut havainne-esimerkki (syötä omat luvut Data-välilehdellä)",
+            "basemap": "finland_maakunnat",
+            "projection": "finland",
+            "theme": "nordic-editorial",
+            "liveData": True,
+            "layers": [
+                {
+                    "id": f"ai-lipas-metric-pts-{tcode}",
+                    "type": "points",
+                    "name": f"Hiihtokeskukset ({metric_name})",
+                    "visible": True,
+                    "color": "#1F6344",
+                    "negativeColor": "#C0392B",
+                    "sizeMode": "proportional",
+                    "sizeField": metric_name,
+                    "showLabels": True,
+                    "labelMode": "auto",
+                    "unit": unit,
+                    "points": pts,
+                }
+            ],
+        }
+        steps_done.append(f"LIPAS v2: {len(pts)} hiihtokeskusta")
+        steps_done.append(f"Sarake '{metric_name}' + negatiivisten korostusväri")
 
     elif action == "lipas":
         tcode = int(params.get("typeCode") or 4110)
@@ -846,19 +966,26 @@ async def execute_ai_plan(
         bm = str(params.get("basemap") or "finland_maakunnat")
         country_hint = "fi" if bm.startswith("finland") else ""
         pts = []
-        for item in (params.get("points") or [])[:25]:
+        has_neg = False
+        for item in (params.get("points") or [])[:30]:
             q = str(item.get("placeQuery") or item.get("name") or "")
             if not q:
                 continue
             hits = await geocode_place(q, country_codes=country_hint)
             if hits:
+                raw_v = item.get("value")
+                val = float(raw_v) if raw_v is not None else 0.0
+                if val < 0:
+                    has_neg = True
                 pts.append({
                     "name": str(item.get("name") or hits[0]["name"]),
                     "lon": hits[0]["lon"],
                     "lat": hits[0]["lat"],
-                    "value": float(item.get("value") or 1),
+                    "value": val,
                     "showLabel": True,
                 })
+        neg_color = style.get("negativeColor") or ("#C0392B" if has_neg else None)
+        pos_color = style.get("layerColor") or ("#1F6344" if has_neg else "#185A70")
         project = {
             "id": "ai-custom-points",
             "title": str(params.get("title") or "Tekoälyn luoma pistekartta"),
@@ -873,7 +1000,8 @@ async def execute_ai_plan(
                     "type": "points",
                     "name": str(params.get("title") or "Kohteet")[:36],
                     "visible": True,
-                    "color": "#185A70",
+                    "color": pos_color,
+                    "negativeColor": neg_color,
                     "sizeMode": "proportional",
                     "showLabels": True,
                     "unit": str(params.get("unit") or ""),
@@ -882,6 +1010,8 @@ async def execute_ai_plan(
             ],
         }
         steps_done.append(f"Geokoodattu {len(pts)} kohdetta (OSM Nominatim)")
+        if neg_color:
+            steps_done.append("Negatiivisten arvojen korostusväri käytössä")
 
     elif action == "custom_routes":
         bm = str(params.get("basemap") or "europe")

@@ -107,3 +107,49 @@ def test_ai_status_and_builtin_edit():
     assert body["project"]["theme"] == "nordic-forest"
     assert body["project"]["layers"][0]["arcCurvature"] < 0
     assert body["project"]["layers"][0]["showArrows"] is True
+
+
+def test_ai_negative_color_and_ski_profit_prompt():
+    # 1. Exact user prompt in built-in mode should produce lipas_custom_metric with +/- values & negativeColor
+    r = client.post(
+        "/api/ai/generate",
+        json={
+            "prompt": "Hae Suomen hiihtokeskukset kartalle ja rakenna niiden pallukat liikevoiton perusteella. Jos liikevoitto on negatiivinen vaihda pallukan väri",
+            "provider": "builtin",
+        },
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["action"] == "lipas_custom_metric"
+    layer = body["project"]["layers"][0]
+    assert layer["type"] == "points"
+    assert layer["sizeField"] == "Liikevoitto (t€)"
+    assert layer["negativeColor"] == "#C0392B"
+    vals = [p["metrics"]["Liikevoitto (t€)"] for p in layer["points"]]
+    assert any(v > 0 for v in vals)
+    assert any(v < 0 for v in vals)
+
+    # 2. edit_current should also apply negativeColor on existing points layer
+    pts_proj = {
+        "id": "pts-demo",
+        "title": "Testi",
+        "subtitle": "",
+        "source": "",
+        "basemap": "finland_maakunnat",
+        "projection": "finland",
+        "theme": "nordic-editorial",
+        "layers": [
+            {"id": "p1", "type": "points", "name": "Kohteet", "visible": True, "color": "#185A70", "points": []}
+        ],
+    }
+    r2 = client.post(
+        "/api/ai/generate",
+        json={
+            "prompt": "Jos arvo on negatiivinen vaihda pallukan väri",
+            "provider": "builtin",
+            "currentProject": pts_proj,
+        },
+    )
+    assert r2.status_code == 200
+    assert r2.json()["project"]["layers"][0]["negativeColor"] == "#C0392B"
+

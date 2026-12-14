@@ -189,7 +189,7 @@ export const AiAssistant: React.FC<AiAssistantProps> = ({
           prompt: text,
           provider,
           model,
-          ollamaUrl,
+          ...(provider === 'ollama' ? { ollamaUrl } : {}),
           currentProject,
         },
         provider === 'builtin' || provider === 'ollama' ? undefined : apiKey
