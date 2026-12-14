@@ -101,6 +101,14 @@ export interface MapLayer {
   geojson?: GeoJSON.Feature | GeoJSON.FeatureCollection;
 }
 
+export interface AnalysisRingSummary {
+  radiusKm: number;
+  populationInside: number | null;
+  sharePercent: number | null;
+  gridCellsInside: number;
+  color?: string;
+}
+
 export interface AnalysisSummary {
   placeName: string;
   radiusKm: number;
@@ -108,6 +116,7 @@ export interface AnalysisSummary {
   finlandTotal: number | null;
   sharePercent: number | null;
   gridCellsInside: number;
+  rings?: AnalysisRingSummary[];
 }
 
 export interface MapProject {

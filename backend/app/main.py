@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from .basemaps import list_basemaps, load_basemap_topojson
+from .config import APP_VERSION
 from .connectors.ai_agent import check_ai_status, list_provider_models, run_ai_prompt
 from .connectors.geocoder import geocode_place
 from .connectors.lipas import LIPAS_PRESET_TYPES, query_lipas_sites
@@ -22,13 +23,13 @@ from .connectors.pxweb import (
 )
 from .connectors.uljas import CURATED_CN4_PRODUCTS, query_uljas_trade
 from .presets import PRESET_INDEX, load_preset
-from .spatial import analyze_population_in_radius, compute_metric_buffer_geojson
+from .spatial import analyze_population_in_radii, analyze_population_in_radius, compute_metric_buffer_geojson
 from .upload import parse_uploaded_file
 
 app = FastAPI(
     title="Maupertuis API",
     description="Kartta-infograafien taustapalvelu: karttapohjat, StatFin/Luke PxWeb, Tulli Uljas, LIPAS, PRH/YTJ, paikkatietoanalyysi ja tiedostotuonti.",
-    version="0.2.0",
+    version=APP_VERSION,
 )
 
 app.add_middleware(
@@ -53,14 +54,15 @@ class PxWebQueryRequest(BaseModel):
 class BufferRequest(BaseModel):
     lon: float
     lat: float
-    radiusKm: float
+    radiusKm: float = 100.0
+    radiiKm: Optional[list[float]] = None
     placeName: str = "Valittu piste"
     includePopulation: bool = True
 
 
 @app.get("/api/health")
 async def health() -> dict[str, str]:
-    return {"status": "ok", "service": "maupertuis-backend"}
+    return {"status": "ok", "service": "maupertuis-backend", "version": APP_VERSION}
 
 
 @app.get("/api/basemaps")
@@ -220,6 +222,11 @@ async def api_geocode(
 
 @app.post("/api/spatial/radius-analysis")
 async def api_spatial_radius(req: BufferRequest) -> dict[str, Any]:
+    if req.radiiKm and len(req.radiiKm) > 0:
+        if any(r <= 0 or r > 3000 for r in req.radiiKm):
+            raise HTTPException(status_code=400, detail="Säteiden tulee olla 1–3000 km.")
+        if req.includePopulation:
+            return await analyze_population_in_radii(req.lon, req.lat, req.radiiKm, req.placeName)
     if req.radiusKm <= 0 or req.radiusKm > 3000:
         raise HTTPException(status_code=400, detail="Säteen tulee olla 1–3000 km.")
     if req.includePopulation:

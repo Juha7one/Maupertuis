@@ -6,6 +6,7 @@ import { MapCanvas } from './components/MapCanvas';
 import { Sidebar } from './components/Sidebar';
 import { exportMapAsPdf, exportMapAsPng, exportMapAsSvg, exportProjectJson } from './exportUtils';
 import { ASPECT_RATIOS } from './themes';
+import { APP_VERSION } from './version';
 import type {
   AspectRatioId,
   BasemapId,
@@ -232,7 +233,12 @@ export function App() {
         <div className="brand-group">
           <div className="brand-mark" aria-hidden="true">M</div>
           <div>
-            <h1 className="brand-title">Maupertuis</h1>
+            <div className="brand-title-row">
+              <h1 className="brand-title">Maupertuis</h1>
+              <span className="brand-version" id="app-version" title={`Maupertuis versio ${APP_VERSION}`}>
+                v{APP_VERSION}
+              </span>
+            </div>
             <span className="brand-subtitle">Kartta-infograafistudio</span>
           </div>
         </div>

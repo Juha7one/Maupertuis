@@ -650,6 +650,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                   .map((layer) => {
                     const d = pathGen(layer.geojson as any);
                     if (!d) return null;
+                    const dash =
+                      layer.dashArray === 'none' ? undefined : layer.dashArray || '7,4';
                     return (
                       <path
                         key={layer.id}
@@ -657,8 +659,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                         fill={layer.color || '#C85A32'}
                         fillOpacity={layer.fillOpacity ?? 0.08}
                         stroke={layer.color || '#C85A32'}
-                        strokeWidth={2 / zoom}
-                        strokeDasharray="7,4"
+                        strokeWidth={(layer.strokeWidth ?? 2) / zoom}
+                        strokeDasharray={dash}
                       />
                     );
                   })}
@@ -884,55 +886,262 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
                   </text>
                 ))}
               </g>
+
+              {/* Per-ring population callout badges on concentric radius circles */}
+              {(() => {
+                const visibleBuffers = project.layers.filter(
+                  (l) => l.visible && l.type === 'buffer' && l.geojson
+                );
+                if (visibleBuffers.length < 2) return null;
+                return (
+                  <g id="layer-buffer-labels">
+                    {visibleBuffers.map((layer) => {
+                      const feat = layer.geojson as GeoJSON.Feature;
+                      const props = (feat.properties || {}) as Record<string, any>;
+                      const callout = typeof props.callout === 'string' ? props.callout : '';
+                      if (
+                        !callout ||
+                        typeof props.label_lon !== 'number' ||
+                        typeof props.label_lat !== 'number'
+                      ) {
+                        return null;
+                      }
+                      const rimPt = projection([props.label_lon, props.label_lat]);
+                      const centerPt =
+                        typeof props.center_lon === 'number' && typeof props.center_lat === 'number'
+                          ? projection([props.center_lon, props.center_lat])
+                          : null;
+                      if (!rimPt) return null;
+
+                      const [rx, ry] = rimPt;
+                      let ux = 0;
+                      let uy = -1;
+                      if (centerPt) {
+                        const dx = rx - centerPt[0];
+                        const dy = ry - centerPt[1];
+                        const len = Math.hypot(dx, dy) || 1;
+                        ux = dx / len;
+                        uy = dy / len;
+                      }
+
+                      const tickLen = 14 / zoom;
+                      const ax = rx + ux * tickLen;
+                      const ay = ry + uy * tickLen;
+                      const ringColor = adaptColor(layer.color, '#C85A32');
+                      const fontSize = 10 / zoom;
+                      const padX = 7 / zoom;
+                      const boxH = 19 / zoom;
+                      const boxW = Math.max(82, callout.length * 6.05 + 16) / zoom;
+
+                      let boxX = ax - boxW / 2;
+                      let boxY = ay - boxH / 2;
+                      if (ux < -0.35) {
+                        boxX = ax - boxW;
+                      } else if (ux > 0.35) {
+                        boxX = ax;
+                      } else if (uy < 0) {
+                        boxY = ay - boxH;
+                      } else {
+                        boxY = ay;
+                      }
+
+                      return (
+                        <g key={`buf-lbl-${layer.id}`}>
+                          <line
+                            x1={rx}
+                            y1={ry}
+                            x2={ax}
+                            y2={ay}
+                            stroke={ringColor}
+                            strokeWidth={1.3 / zoom}
+                          />
+                          <circle
+                            cx={rx}
+                            cy={ry}
+                            r={2.8 / zoom}
+                            fill={ringColor}
+                            stroke={theme.legendBg}
+                            strokeWidth={1 / zoom}
+                          />
+                          <rect
+                            x={boxX}
+                            y={boxY}
+                            width={boxW}
+                            height={boxH}
+                            rx={4 / zoom}
+                            fill={theme.legendBg}
+                            fillOpacity={0.96}
+                            stroke={ringColor}
+                            strokeWidth={1.25 / zoom}
+                          />
+                          <circle
+                            cx={boxX + padX + 2.5 / zoom}
+                            cy={boxY + boxH / 2}
+                            r={3 / zoom}
+                            fill={ringColor}
+                          />
+                          <text
+                            x={boxX + padX + 8.5 / zoom}
+                            y={boxY + boxH / 2 + 3.4 / zoom}
+                            fontFamily="JetBrains Mono, monospace"
+                            fontSize={fontSize}
+                            fontWeight={600}
+                            fill={theme.titleColor}
+                          >
+                            {callout}
+                          </text>
+                        </g>
+                      );
+                    })}
+                  </g>
+                );
+              })()}
             </g>
           </g>
 
-          {/* Spatial analysis KPI callout box */}
-          {project.analysisSummary?.populationInside && (
+          {/* Spatial analysis KPI callout box (single or multi-ring table) */}
+          {project.analysisSummary?.rings && project.analysisSummary.rings.length > 1 ? (
             <g id="layer-kpi" transform={`translate(${mapBox.x + 16}, ${mapBox.y + 16})`}>
-              <rect
-                x={0}
-                y={0}
-                width={284}
-                height={78}
-                rx={6}
-                fill={theme.legendBg}
-                stroke={theme.legendBorder}
-                strokeWidth={1}
-              />
-              <text
-                x={14}
-                y={22}
-                fontFamily="Plus Jakarta Sans, system-ui, sans-serif"
-                fontSize={10.5}
-                fontWeight={600}
-                fill={theme.metaColor}
-                letterSpacing="0.04em"
-              >
-                {`${project.analysisSummary.radiusKm} KM SÄDE · ${project.analysisSummary.placeName.toUpperCase()}`}
-              </text>
-              <text
-                x={14}
-                y={49}
-                fontFamily="Newsreader, Georgia, serif"
-                fontSize={24}
-                fontWeight={700}
-                fill={theme.titleColor}
-              >
-                {formatFinnishNumber(project.analysisSummary.populationInside)} as.
-              </text>
-              <text
-                x={14}
-                y={67}
-                fontFamily="JetBrains Mono, monospace"
-                fontSize={10.5}
-                fill={theme.accent}
-                fontWeight={600}
-              >
-                {formatFinnishNumber(project.analysisSummary.sharePercent ?? 0)} % väestöstä ·{' '}
-                {formatFinnishNumber(project.analysisSummary.gridCellsInside)} ruutua
-              </text>
+              {(() => {
+                const rings = project.analysisSummary!.rings!;
+                const cardW = 304;
+                const cardH = 44 + rings.length * 24 + 18;
+                return (
+                  <>
+                    <rect
+                      x={0}
+                      y={0}
+                      width={cardW}
+                      height={cardH}
+                      rx={6}
+                      fill={theme.legendBg}
+                      stroke={theme.legendBorder}
+                      strokeWidth={1}
+                    />
+                    <text
+                      x={14}
+                      y={21}
+                      fontFamily="Plus Jakarta Sans, system-ui, sans-serif"
+                      fontSize={10.5}
+                      fontWeight={700}
+                      fill={theme.metaColor}
+                      letterSpacing="0.04em"
+                    >
+                      {`VÄESTÖ SÄTEILLÄ · ${project.analysisSummary!.placeName.toUpperCase()}`}
+                    </text>
+                    <line
+                      x1={14}
+                      y1={30}
+                      x2={cardW - 14}
+                      y2={30}
+                      stroke={theme.legendBorder}
+                      strokeWidth={0.8}
+                    />
+                    {rings.map((ring, idx) => {
+                      const ry = 48 + idx * 24;
+                      const dotColor = adaptColor(ring.color, theme.accent);
+                      return (
+                        <g key={`kpi-ring-${ring.radiusKm}`}>
+                          <circle cx={20} cy={ry - 4} r={4.5} fill={dotColor} />
+                          <text
+                            x={32}
+                            y={ry}
+                            fontFamily="JetBrains Mono, monospace"
+                            fontSize={11.5}
+                            fontWeight={600}
+                            fill={theme.titleColor}
+                          >
+                            {`${ring.radiusKm} km`}
+                          </text>
+                          <text
+                            x={214}
+                            y={ry}
+                            textAnchor="end"
+                            fontFamily="Newsreader, Georgia, serif"
+                            fontSize={15}
+                            fontWeight={700}
+                            fill={theme.titleColor}
+                          >
+                            {ring.populationInside !== null
+                              ? `${formatFinnishNumber(ring.populationInside)} as.`
+                              : '–'}
+                          </text>
+                          <text
+                            x={cardW - 14}
+                            y={ry}
+                            textAnchor="end"
+                            fontFamily="JetBrains Mono, monospace"
+                            fontSize={10.5}
+                            fontWeight={600}
+                            fill={dotColor}
+                          >
+                            {ring.sharePercent !== null
+                              ? `${formatFinnishNumber(ring.sharePercent)} %`
+                              : '–'}
+                          </text>
+                        </g>
+                      );
+                    })}
+                    <text
+                      x={14}
+                      y={cardH - 9}
+                      fontFamily="Plus Jakarta Sans, system-ui, sans-serif"
+                      fontSize={9.5}
+                      fill={theme.metaColor}
+                    >
+                      Tilastokeskus 5×5 km väestöruudut (2025)
+                    </text>
+                  </>
+                );
+              })()}
             </g>
+          ) : (
+            project.analysisSummary?.populationInside && (
+              <g id="layer-kpi" transform={`translate(${mapBox.x + 16}, ${mapBox.y + 16})`}>
+                <rect
+                  x={0}
+                  y={0}
+                  width={284}
+                  height={78}
+                  rx={6}
+                  fill={theme.legendBg}
+                  stroke={theme.legendBorder}
+                  strokeWidth={1}
+                />
+                <text
+                  x={14}
+                  y={22}
+                  fontFamily="Plus Jakarta Sans, system-ui, sans-serif"
+                  fontSize={10.5}
+                  fontWeight={600}
+                  fill={theme.metaColor}
+                  letterSpacing="0.04em"
+                >
+                  {`${project.analysisSummary.radiusKm} KM SÄDE · ${project.analysisSummary.placeName.toUpperCase()}`}
+                </text>
+                <text
+                  x={14}
+                  y={49}
+                  fontFamily="Newsreader, Georgia, serif"
+                  fontSize={24}
+                  fontWeight={700}
+                  fill={theme.titleColor}
+                >
+                  {formatFinnishNumber(project.analysisSummary.populationInside)} as.
+                </text>
+                <text
+                  x={14}
+                  y={67}
+                  fontFamily="JetBrains Mono, monospace"
+                  fontSize={10.5}
+                  fill={theme.accent}
+                  fontWeight={600}
+                >
+                  {formatFinnishNumber(project.analysisSummary.sharePercent ?? 0)} % väestöstä ·{' '}
+                  {formatFinnishNumber(project.analysisSummary.gridCellsInside)} ruutua
+                </text>
+              </g>
+            )
           )}
 
           {/* Editorial Legend box inside SVG */}

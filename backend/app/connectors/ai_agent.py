@@ -10,10 +10,11 @@ import httpx
 
 from ..config import HTTP_TIMEOUT, USER_AGENT
 from ..presets import load_preset
-from ..spatial import analyze_population_in_radius
+from ..spatial import analyze_population_in_radii, analyze_population_in_radius
 from .geocoder import geocode_place
 from .lipas import LIPAS_PRESET_TYPES, query_lipas_sites
 from .prh import POPULAR_TOL_CODES, search_prh_companies
+from .roads import get_roads_leading_to
 from .uljas import CURATED_CN4_PRODUCTS, query_uljas_trade
 
 DEFAULT_MODELS: dict[str, str] = {
@@ -105,8 +106,9 @@ Käytettävissä olevat toiminnot (action + params):
 3. "prh": Suomalaiset yritykset (PRH/YTJ API v3, aito data — nimi, Y-tunnus, kunta, toimiala; EI tilinpäätöslukuja!).
    params: { "tol": "11050", "name": "", "location": "", "mode": "choropleth" | "points" }
    TOL-esimerkkejä: 11050=panimot, 62010=ohjelmistot, 56101=ravintolat, 10510=meijerit/juusto, 16100=sahat, 02200=puunkorjuu, 41200=rakentaminen.
-4. "radius_population": Metrimittainen säde + oikea 5x5 km väestöruutulaskenta (Tilastokeskus WFS).
-   params: { "placeName": "Tampere", "radiusKm": 200 }
+4. "radius_population": Yksi tai useampi samankeskinen metrimittainen säde + oikea 5x5 km väestöruutulaskenta (Tilastokeskus WFS) ja jokaiselle ympyrälle oma väestönumero, sekä valinnaisesti kohteeseen johtavat päämaantiet (Valtatiet).
+   params: { "placeName": "Muurame", "radiiKm": [50, 100, 250], "includeRoads": true }
+   (Yksittäiselle säteelle käy myös "radiusKm": 200 tai "radiiKm": [200]. Aseta "includeRoads": true aina kun käyttäjä pyytää kohteeseen johtavia teitä, maanteitä tai väyliä!)
 5. "preset": Valmiit rikkaat esimerkit.
    params: { "presetId": "kittila_flights | finland_ski_resorts | finland_logging_2025 | cheese_trade_2024 | jyvaskyla_350km | statfin_population_2025" }
 6. "custom_points": Jos aiheelle tai pyydetylle mittarille EI ole ilmaista rajapintaa (esim. yritysten/hiihtokeskusten LIIKEVOITTO, tulos, liikevaihto, kävijämäärä, suurimmat järvet, satamat), käytä tätä! Listaa kohteet ja arvot (myös negatiiviset luvut sallittu!); taustapalvelu geokoodaa ne automaattisesti. Aseta tarvittaessa style.layerColor (esim. "#1F6344") ja style.negativeColor (esim. "#C0392B"), ja kerro reply-tekstissä selkeästi, että ilmaisista rajapinnoista ei löydy tilinpäätöslukuja joten luvut ovat arvioita/luonnos, jota käyttäjä voi muokata Data-välilehdellä.
@@ -349,6 +351,94 @@ async def _call_anthropic(prompt: str, context: str, api_key: str, model: str) -
     return _extract_json_block(text)
 
 
+def _extract_radii_from_text(text: str) -> list[int]:
+    """Extract one or more radius values in km (e.g. '50/100/250 km', '50, 100 ja 250 km', '200 km')."""
+    low = text.lower()
+    found: list[int] = []
+
+    # Group pattern like "50/100/250 km" or "50, 100 ja 250 km"
+    for grp in re.findall(r"(\d{1,4}(?:\s*(?:[/,]|ja|and)\s*\d{1,4})*)\s*km\b", low):
+        for num in re.findall(r"\d{1,4}", grp):
+            v = int(num)
+            if 5 <= v <= 3000:
+                found.append(v)
+
+    # Also catch standalone "50 km ... 100 km ... 250 km"
+    for num in re.findall(r"\b(\d{1,4})\s*km\b", low):
+        v = int(num)
+        if 5 <= v <= 3000:
+            found.append(v)
+
+    return sorted(set(found))[:5]
+
+
+def _wants_roads_from_text(text: str) -> bool:
+    low = text.lower()
+    return bool(re.search(r"\b(tie|tiet|tietä|teitä|maantie\w*|valtatie\w*|väylä\w*|roads?|highways?)\b", low))
+
+
+def _normalize_finnish_place(word: str) -> str:
+    """Strip common Finnish locative/genitive suffixes from a place name while preserving stem vowels."""
+    w = word.strip(".,;:!?()\"'")
+    # Illative double vowel + n (Muurameen -> Muurame, Jyväskylään -> Jyväskylä, Ouluun -> Oulu, Helsinkiin -> Helsinki)
+    m_ill = re.match(r"^(.+?)([aeiouyäö])\2n$", w, flags=re.I)
+    if m_ill and len(m_ill.group(1)) >= 2:
+        return m_ill.group(1) + m_ill.group(2)
+    # Inessive/elative/adessive/ablative/allative
+    for suf in ("sta", "stä", "ssa", "ssä", "lla", "llä", "lta", "ltä", "lle", "ksi"):
+        if w.lower().endswith(suf) and len(w) > len(suf) + 2:
+            return w[: -len(suf)]
+    # Genitive -n (Muuramen -> Muurame, Oulun -> Oulu), avoid stripping words ending naturally in -nen? No city ends in -nen except Kauniainen
+    if w.lower().endswith("n") and not w.lower().endswith("nen") and len(w) > 4:
+        return w[:-1]
+    return w
+
+
+def _extract_finnish_place_name(prompt: str) -> str:
+    low = prompt.lower()
+    city_map = {
+        "muurame": "Muurame",
+        "tampere": "Tampere",
+        "helsin": "Helsinki",
+        "jyväskyl": "Jyväskylä",
+        "oulu": "Oulu",
+        "turu": "Turku",
+        "kuopio": "Kuopio",
+        "rovaniem": "Rovaniemi",
+        "vaasa": "Vaasa",
+        "joensuu": "Joensuu",
+        "laht": "Lahti",
+        "pori": "Pori",
+        "lappeenran": "Lappeenranta",
+        "kajaani": "Kajaani",
+        "seinäjo": "Seinäjoki",
+        "mikkeli": "Mikkeli",
+        "kotka": "Kotka",
+        "kokkola": "Kokkola",
+        "kemi": "Kemi",
+        "hämeenlinn": "Hämeenlinna",
+        "kouvol": "Kouvola",
+        "savonlinn": "Savonlinna",
+        "porvoo": "Porvoo",
+        "rauma": "Rauma",
+        "salo": "Salo",
+    }
+    for stem, cname in city_map.items():
+        if stem in low:
+            return cname
+
+    stopwords = {
+        "laske", "näytä", "tee", "luo", "hae", "päivitetään", "lisätään", "vaihdetaan",
+        "haluan", "kuinka", "väestö", "suomen", "suomi", "tilastokeskuksen", "tilastokeskus",
+        "luke", "tulli", "lipas", "euroopan", "maailman", "jos", "rakenna", "muokkaa",
+    }
+    cap = re.findall(r"\b([A-ZÅÄÖ][a-zåäö\-]{2,})\b", prompt)
+    for c in reversed(cap):
+        if c.lower() not in stopwords:
+            return _normalize_finnish_place(c)
+    return "Jyväskylä"
+
+
 def _builtin_parse_prompt(prompt: str) -> dict[str, Any]:
     """Zero-key Finnish natural-language parser covering open-data tools and style/graphic edits."""
     low = prompt.lower().strip()
@@ -402,46 +492,22 @@ def _builtin_parse_prompt(prompt: str) -> dict[str, Any]:
     elif any(k in low for k in ("ohuemma", "ohuet viivat")):
         style["arcMaxWidth"] = 3.0
 
-    # 1. Radius + population analysis (e.g. "200 km säteellä Tampereesta", "350 km Jyväskylästä")
-    rad_match = re.search(r"(\d{2,4})\s*km", low)
-    if rad_match and any(k in low for k in ("säte", "etäis", "ympär", "väestö", "asukas", "asuu")):
-        km = int(rad_match.group(1))
-        place = "Jyväskylä"
-        city_map = {
-            "tampere": "Tampere",
-            "helsin": "Helsinki",
-            "jyväskyl": "Jyväskylä",
-            "oulu": "Oulu",
-            "turu": "Turku",
-            "kuopio": "Kuopio",
-            "rovaniem": "Rovaniemi",
-            "vaasa": "Vaasa",
-            "joensuu": "Joensuu",
-            "laht": "Lahti",
-            "pori": "Pori",
-            "lappeenran": "Lappeenranta",
-            "kajaani": "Kajaani",
-            "seinäjo": "Seinäjoki",
-            "mikkeli": "Mikkeli",
-            "kotka": "Kotka",
-            "kokkola": "Kokkola",
-            "kemi": "Kemi",
-        }
-        for stem, cname in city_map.items():
-            if stem in low:
-                place = cname
-                break
-        if place == "Jyväskylä" and "jyväskyl" not in low:
-            # Try extracting capitalized place name from original prompt
-            cap = re.findall(r"\b([A-ZÅÄÖ][a-zåäö\-]{2,})\b", prompt)
-            for c in reversed(cap):
-                if c.lower() not in ("laske", "näytä", "tee", "kuinka", "väestö", "suomen"):
-                    place = re.sub(r"(sta|stä|ssa|ssä|lla|llä|n)$", "", c)
-                    break
+    # 1. Radius + population analysis (single or multi-ring: e.g. "50/100/250 km Muurame + tiet", "200 km Tampereesta")
+    radii_found = _extract_radii_from_text(prompt)
+    if radii_found and any(k in low for k in ("säte", "säde", "etäis", "ympär", "ympyr", "väestö", "asukas", "asuu", "ruutu")):
+        place = _extract_finnish_place_name(prompt)
+        include_roads = _wants_roads_from_text(prompt)
+        radii_str = " / ".join(f"{r}" for r in radii_found)
+        roads_note = " sekä johtavat päämaantiet" if include_roads else ""
         return {
-            "reply": f"Lasketaan väestö {km} km säteellä paikasta {place} (Tilastokeskus 5×5 km väestöruudukko).",
+            "reply": f"Lasketaan väestö säteillä {radii_str} km paikasta {place} (Tilastokeskus 5×5 km väestöruudukko){roads_note}.",
             "action": "radius_population",
-            "params": {"placeName": place, "radiusKm": km},
+            "params": {
+                "placeName": place,
+                "radiiKm": radii_found,
+                "radiusKm": radii_found[-1],
+                "includeRoads": include_roads,
+            },
             "style": style,
         }
 
@@ -895,67 +961,178 @@ async def execute_ai_plan(
 
     elif action == "radius_population":
         place_name = str(params.get("placeName") or "Jyväskylä")
-        radius_km = float(params.get("radiusKm") or 200)
+        include_roads = bool(params.get("includeRoads", False))
+
+        # Parse single or multiple radii cleanly (supports list[number], "50/100/250", or single radiusKm)
+        raw_radii = params.get("radiiKm")
+        radii_list: list[float] = []
+        if isinstance(raw_radii, list):
+            for v in raw_radii:
+                try:
+                    fv = float(v)
+                    if 1 <= fv <= 3000:
+                        radii_list.append(fv)
+                except (TypeError, ValueError):
+                    pass
+        elif isinstance(raw_radii, str):
+            radii_list = [float(x) for x in _extract_radii_from_text(raw_radii + " km")]
+        if not radii_list:
+            radii_list = [float(params.get("radiusKm") or 200)]
+        radii_list = sorted(set(radii_list))[:5]
+
         hits = await geocode_place(place_name, country_codes="fi")
         if not hits:
             raise ValueError(f"Paikkaa '{place_name}' ei löytynyt geokoodauksella.")
         lon, lat = hits[0]["lon"], hits[0]["lat"]
         clean_name = hits[0]["name"] or place_name
-        res = await analyze_population_in_radius(lon, lat, radius_km, place_name=clean_name)
-        pop_num = f"{res['populationInside']:,}".replace(",", " ") if res["populationInside"] else "–"
-        share_str = str(res["sharePercent"]).replace(".", ",") if res["sharePercent"] is not None else "–"
+
+        res = await analyze_population_in_radii(lon, lat, radii_list, place_name=clean_name)
+        rings = res["rings"]
+        outer_ring = rings[-1]
+        max_r = outer_ring["radiusKm"]
+        radii_label = " / ".join(f"{r['radiusKm']}" for r in rings)
+
+        # Build concentric buffer layers (largest first so inner rings render cleanly on top)
+        layers: list[dict[str, Any]] = []
+        dash_styles = ["7,4", "5,3", "none"]
+        for rev_idx, ring in enumerate(reversed(rings)):
+            r_km = ring["radiusKm"]
+            pop_i = ring["populationInside"]
+            pop_txt = f"{pop_i:,} as.".replace(",", " ") if pop_i is not None else "–"
+            # Slightly richer fill opacity for inner rings, crisp distinct dash patterns
+            is_innermost = rev_idx == len(rings) - 1
+            dash = "none" if (len(rings) > 1 and is_innermost) else dash_styles[min(rev_idx, len(dash_styles) - 1)]
+            fill_op = round(0.045 + rev_idx * 0.03, 3)
+            layers.append(
+                {
+                    "id": f"ai-radius-buffer-{int(r_km)}",
+                    "type": "buffer",
+                    "name": f"{r_km} km ({pop_txt})",
+                    "visible": True,
+                    "color": ring["color"],
+                    "fillOpacity": fill_op,
+                    "strokeWidth": 2.2 if is_innermost else 1.9,
+                    "dashArray": dash,
+                    "geojson": ring["bufferGeojson"],
+                }
+            )
+
+        layers.append(
+            {
+                "id": "ai-radius-density",
+                "type": "points",
+                "name": "Väestötiheys (5×5 km ruudut)",
+                "visible": True,
+                "color": "#D97736",
+                "sizeMode": "density",
+                "showLabels": False,
+                "opacity": 0.45,
+                "unit": "as./ruutu",
+                "points": res["densityPoints"],
+            }
+        )
+
+        source_parts = [res["source"]]
+        if include_roads:
+            road_data = get_roads_leading_to(lon, lat, clean_name, max_radius_km=float(max_r))
+            layers.append(
+                {
+                    "id": "ai-radius-roads",
+                    "type": "lines",
+                    "name": road_data["layerName"],
+                    "visible": True,
+                    "color": "#2C3E50",
+                    "strokeWidth": 2.0,
+                    "dashArray": "none",
+                    "opacity": 0.88,
+                    "geojson": road_data["geojson"],
+                }
+            )
+            if road_data["nearbyCities"]:
+                layers.append(
+                    {
+                        "id": "ai-radius-cities",
+                        "type": "points",
+                        "name": "Keskeiset kaupungit",
+                        "visible": True,
+                        "color": "#475569",
+                        "sizeMode": "fixed",
+                        "showLabels": True,
+                        "labelMode": "auto",
+                        "labelFontSize": 9.5,
+                        "points": road_data["nearbyCities"],
+                    }
+                )
+            source_parts.append(road_data["attribution"])
+            steps_done.append(f"{road_data['layerName']}")
+
+        layers.append(
+            {
+                "id": "ai-radius-center",
+                "type": "points",
+                "name": clean_name,
+                "visible": True,
+                "color": "#B83B28",
+                "sizeMode": "fixed",
+                "showLabels": True,
+                "labelMode": "all",
+                "points": [{"name": clean_name, "lon": lon, "lat": lat, "value": 1, "highlight": True, "showLabel": True}],
+            }
+        )
+
+        # Build clear Finnish summary & subtitle
+        ring_summaries = []
+        for r in rings:
+            p_num = f"{r['populationInside']:,}".replace(",", " ") if r["populationInside"] is not None else "–"
+            s_str = str(r["sharePercent"]).replace(".", ",") if r["sharePercent"] is not None else "–"
+            ring_summaries.append(f"{r['radiusKm']} km: {p_num} as. ({s_str} %)")
+            steps_done.append(f"{r['radiusKm']} km säde: {p_num} as. ({s_str} %)")
+
+        if len(rings) > 1:
+            default_title = f"{clean_name} — väestö {radii_label} km säteillä"
+            default_sub = " · ".join(ring_summaries)
+            if include_roads:
+                default_title = f"{clean_name} — väestö ({radii_label} km) ja johtavat tiet"
+            reply = (
+                f"Laskettu oikea väestö Tilastokeskuksen 5×5 km ruutuaineistosta ({clean_name}): "
+                + "; ".join(ring_summaries)
+                + (" sekä lisätty johtavat päämaantiet." if include_roads else ".")
+            )
+        else:
+            pop_num = f"{outer_ring['populationInside']:,}".replace(",", " ") if outer_ring["populationInside"] else "–"
+            share_str = str(outer_ring["sharePercent"]).replace(".", ",") if outer_ring["sharePercent"] is not None else "–"
+            default_title = f"Väestö {max_r} km säteellä ({clean_name})"
+            default_sub = f"Säteen sisällä asuu {pop_num} asukasta ({share_str} % Suomen väestöstä)"
+
         project = {
-            "id": f"ai-radius-{clean_name.lower()}-{int(radius_km)}",
-            "title": f"Väestö {int(radius_km)} km säteellä ({clean_name})",
-            "subtitle": f"Säteen sisällä asuu {pop_num} asukasta ({share_str} % Suomen väestöstä)",
-            "source": f"Lähde: {res['source']}",
+            "id": f"ai-radius-{clean_name.lower()}-{'-'.join(str(r['radiusKm']) for r in rings)}",
+            "title": default_title,
+            "subtitle": default_sub,
+            "source": f"Lähteet: {', '.join(source_parts)}",
             "basemap": "finland_maakunnat",
             "projection": "finland",
             "theme": "nordic-editorial",
             "liveData": res["live"],
             "analysisSummary": {
                 "placeName": clean_name,
-                "radiusKm": int(radius_km),
-                "populationInside": res["populationInside"],
+                "radiusKm": outer_ring["radiusKm"],
+                "populationInside": outer_ring["populationInside"],
                 "finlandTotal": res["finlandTotal"],
-                "sharePercent": res["sharePercent"],
-                "gridCellsInside": res["gridCellsInside"],
+                "sharePercent": outer_ring["sharePercent"],
+                "gridCellsInside": outer_ring["gridCellsInside"],
+                "rings": [
+                    {
+                        "radiusKm": r["radiusKm"],
+                        "populationInside": r["populationInside"],
+                        "sharePercent": r["sharePercent"],
+                        "gridCellsInside": r["gridCellsInside"],
+                        "color": r["color"],
+                    }
+                    for r in rings
+                ],
             },
-            "layers": [
-                {
-                    "id": "ai-radius-buffer",
-                    "type": "buffer",
-                    "name": f"{int(radius_km)} km säde ({clean_name})",
-                    "visible": True,
-                    "color": "#C85A32",
-                    "fillOpacity": 0.08,
-                    "geojson": res["bufferGeojson"],
-                },
-                {
-                    "id": "ai-radius-density",
-                    "type": "points",
-                    "name": "Väestötiheys (5×5 km ruudut)",
-                    "visible": True,
-                    "color": "#D97736",
-                    "sizeMode": "density",
-                    "showLabels": False,
-                    "opacity": 0.55,
-                    "unit": "as./ruutu",
-                    "points": res["densityPoints"],
-                },
-                {
-                    "id": "ai-radius-center",
-                    "type": "points",
-                    "name": clean_name,
-                    "visible": True,
-                    "color": "#C85A32",
-                    "sizeMode": "fixed",
-                    "showLabels": True,
-                    "points": [{"name": clean_name, "lon": lon, "lat": lat, "value": 1, "highlight": True, "showLabel": True}],
-                },
-            ],
+            "layers": layers,
         }
-        steps_done.append(f"Tilastokeskus 5×5 km WFS: {pop_num} as. ({share_str} %)")
 
     elif action == "preset":
         pid = str(params.get("presetId") or "jyvaskyla_350km")
@@ -1132,6 +1309,15 @@ async def run_ai_prompt(
         plan = await _call_anthropic(clean_prompt, context, eff_key, eff_model)
     else:
         plan = _builtin_parse_prompt(clean_prompt)
+
+    # Safety-net enrichment: if any LLM selected radius_population but omitted explicit multi-radii or roads from the prompt
+    if plan.get("action") == "radius_population":
+        p_params = plan.setdefault("params", {})
+        prompt_radii = _extract_radii_from_text(clean_prompt)
+        if len(prompt_radii) > 1 and (not isinstance(p_params.get("radiiKm"), list) or len(p_params.get("radiiKm", [])) < 2):
+            p_params["radiiKm"] = prompt_radii
+        if _wants_roads_from_text(clean_prompt) and p_params.get("includeRoads") is not False:
+            p_params["includeRoads"] = True
 
     result = await execute_ai_plan(plan, current_project=current_project)
     result["providerUsed"] = prov

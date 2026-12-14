@@ -153,3 +153,41 @@ def test_ai_negative_color_and_ski_profit_prompt():
     assert r2.status_code == 200
     assert r2.json()["project"]["layers"][0]["negativeColor"] == "#C0392B"
 
+
+def test_ai_multi_ring_muurame_with_roads():
+    rh = client.get("/api/health")
+    assert rh.status_code == 200
+    assert rh.json().get("version") == "0.5.0"
+
+    r = client.post(
+        "/api/ai/generate",
+        json={
+            "prompt": (
+                "Päivitetään nykyistä karttaa: lisätään Muurameen johtavat tiet sekä vaihdetaan "
+                "väestötarkastelu kolmeen sädealueeseen (50/100/250 km) käyttäen oikeaa Tilastokeskuksen "
+                "ruutuaineistoa. Haluan kolme ympyrää Muuramen ympärillä ja jokaiselle oman numeron jossa väestömäärä."
+            ),
+            "provider": "builtin",
+        },
+    )
+    assert r.status_code == 200
+    body = r.json()
+    assert body["action"] == "radius_population"
+    proj = body["project"]
+    rings = proj["analysisSummary"]["rings"]
+    assert [ring["radiusKm"] for ring in rings] == [50, 100, 250]
+    assert rings[0]["populationInside"] < rings[1]["populationInside"] < rings[2]["populationInside"]
+
+    buffers = [l for l in proj["layers"] if l["type"] == "buffer"]
+    assert len(buffers) == 3
+    for buf in buffers:
+        props = buf["geojson"]["properties"]
+        assert "callout" in props and "as." in props["callout"]
+        assert isinstance(props["label_lon"], float)
+        assert isinstance(props["label_lat"], float)
+
+    road_layers = [l for l in proj["layers"] if l["type"] == "lines"]
+    assert len(road_layers) == 1
+    assert len(road_layers[0]["geojson"]["features"]) >= 3
+
+

@@ -11,5 +11,6 @@ LUKE_API_BASE = "https://statdb.luke.fi/PXWeb/api/v1/fi/LUKE"
 STATFIN_WFS_BASE = "https://geo.stat.fi/geoserver"
 LIPAS_API_BASE = "https://lipas.cc.jyu.fi/api"
 
+APP_VERSION = "0.5.0"
 HTTP_TIMEOUT = 25.0
-USER_AGENT = "Maupertuis/0.1 (Finnish Cartographic Infographic Studio)"
+USER_AGENT = f"Maupertuis/{APP_VERSION} (Finnish Cartographic Infographic Studio)"
