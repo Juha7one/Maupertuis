@@ -1,0 +1,1 @@
+"""Maupertuis backend application package."""
