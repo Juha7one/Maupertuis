@@ -88,9 +88,12 @@ async def query_uljas_trade(
         if val_eur <= 0:
             continue
 
-        # Extract human product label
+        # Extract clean editorial product label (trim long legal customs clauses after ';')
         if product_label == clean_cn and keys[0]:
             cleaned_prod = re.sub(r"^\d+\s*\([^)]*\)\s*", "", str(keys[0])).strip()
+            cleaned_prod = cleaned_prod.split(";")[0].strip().rstrip(",")
+            if len(cleaned_prod) > 46:
+                cleaned_prod = cleaned_prod[:45].rsplit(" ", 1)[0].rstrip(",")
             if cleaned_prod:
                 product_label = f"{clean_cn} {cleaned_prod}"
 
