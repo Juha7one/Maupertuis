@@ -68,3 +68,36 @@ def test_connector_catalogs():
     r3 = client.get("/api/prh/industries")
     assert r3.status_code == 200
     assert any(i["code"] == "11050" for i in r3.json())
+
+
+def test_ai_status_and_builtin_edit():
+    r_stat = client.get("/api/ai/status")
+    assert r_stat.status_code == 200
+    assert "gemini" in r_stat.json()["defaultModels"]
+    assert "ollama" in r_stat.json()["defaultModels"]
+
+    sample_proj = {
+        "id": "demo",
+        "title": "Testi",
+        "subtitle": "",
+        "source": "",
+        "basemap": "europe",
+        "projection": "europe",
+        "theme": "nordic-editorial",
+        "layers": [
+            {"id": "a1", "type": "arcs", "name": "Lennot", "visible": True, "arcCurvature": 0.35, "arcs": []}
+        ],
+    }
+    r_gen = client.post(
+        "/api/ai/generate",
+        json={
+            "prompt": "Käännä kaaret ylöspäin, lisää suuntanuolet ja vaihda teema Metsä & Kanto",
+            "provider": "builtin",
+            "currentProject": sample_proj,
+        },
+    )
+    assert r_gen.status_code == 200
+    body = r_gen.json()
+    assert body["project"]["theme"] == "nordic-forest"
+    assert body["project"]["layers"][0]["arcCurvature"] < 0
+    assert body["project"]["layers"][0]["showArrows"] is True

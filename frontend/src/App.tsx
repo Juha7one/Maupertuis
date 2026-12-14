@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, FileCode2, FileImage, FilePlus2, FileText, FolderOpen, Save } from 'lucide-react';
+import { Download, FileCode2, FileImage, FilePlus2, FileText, FolderOpen, Save, Sparkles } from 'lucide-react';
 import { api } from './api';
+import { AiAssistant } from './components/AiAssistant';
 import { MapCanvas } from './components/MapCanvas';
 import { Sidebar } from './components/Sidebar';
 import { exportMapAsPdf, exportMapAsPng, exportMapAsSvg, exportProjectJson } from './exportUtils';
@@ -35,6 +36,7 @@ export function App() {
   const [topologyCache, setTopologyCache] = useState<Record<string, any>>({});
   const [activePresetId, setActivePresetId] = useState<string>('jyvaskyla_350km');
   const [sidebarTab, setSidebarTab] = useState<'presets' | 'data' | 'editor' | 'style'>('presets');
+  const [aiOpen, setAiOpen] = useState<boolean>(false);
   const [loading, setLoading] = useState<boolean>(true);
   const [exporting, setExporting] = useState<string | null>(null);
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
@@ -300,6 +302,15 @@ export function App() {
 
         <div className="topbar-actions">
           <button
+            id="ai-toggle-btn"
+            type="button"
+            className={`btn-ghost ai-trigger-btn ${aiOpen ? 'is-active' : ''}`}
+            title="Luo tai muokkaa karttaa tekoälyllä"
+            onClick={() => setAiOpen((v) => !v)}
+          >
+            <Sparkles size={14} /> AI-kartturi
+          </button>
+          <button
             id="new-map-btn"
             type="button"
             className="btn-ghost"
@@ -392,6 +403,17 @@ export function App() {
           svgRef={svgRef}
           loading={loading}
           onMoveLabel={handleMoveLabel}
+        />
+        <AiAssistant
+          open={aiOpen}
+          onClose={() => setAiOpen(false)}
+          currentProject={project}
+          onApplyProject={async (nextProj) => {
+            await ensureBasemapLoaded(nextProj.basemap);
+            setActivePresetId('');
+            setProject(nextProj);
+          }}
+          onNotify={notify}
         />
       </main>
 

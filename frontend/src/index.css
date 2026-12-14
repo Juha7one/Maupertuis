@@ -1270,6 +1270,249 @@ input[type='range'] {
   background: var(--danger);
 }
 
+/* AI Assistant Right Drawer */
+.ai-trigger-btn.is-active {
+  background: var(--accent-tint);
+  border-color: var(--accent-fjord);
+  color: var(--accent-fjord);
+}
+
+.ai-drawer {
+  width: 344px;
+  flex-shrink: 0;
+  background: var(--bg-surface);
+  border-left: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.ai-drawer-head {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-hairline);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: var(--bg-subtle);
+}
+
+.ai-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-title-wrap h2 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.ai-provider-pill {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.ai-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.icon-btn.is-active {
+  background: var(--accent-tint);
+  color: var(--accent-fjord);
+}
+
+.ai-settings-box {
+  padding: 12px 14px;
+  background: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.key-label-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.env-badge {
+  font-style: normal;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: #e1f2e8;
+  color: #17613a;
+  margin-left: 4px;
+}
+
+.ai-privacy-note {
+  margin: 0;
+  font-size: 11px;
+  color: var(--ink-muted);
+  line-height: 1.35;
+}
+
+.ollama-status {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  color: var(--ink-muted);
+}
+
+.ollama-status.is-online {
+  border-color: #9dd4b5;
+  background: #eef8f2;
+  color: #17613a;
+}
+
+.ai-examples {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ai-examples-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.ai-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.ai-prompt-chip {
+  text-align: left;
+  padding: 4px 8px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.ai-prompt-chip:hover {
+  border-color: var(--accent-fjord);
+  background: var(--accent-tint);
+  color: var(--accent-fjord);
+}
+
+.ai-messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ai-msg {
+  padding: 9px 11px;
+  border-radius: var(--radius-md);
+  font-size: 12.5px;
+  line-height: 1.42;
+}
+
+.ai-msg.user {
+  background: var(--accent-fjord);
+  color: #ffffff;
+  align-self: flex-end;
+  max-width: 90%;
+}
+
+.ai-msg.assistant {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  color: var(--ink-primary);
+  align-self: flex-start;
+  max-width: 96%;
+}
+
+.ai-msg.is-error {
+  background: #fdf2f2;
+  border-color: #f0c2c2;
+  color: var(--danger);
+}
+
+.ai-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 7px;
+}
+
+.ai-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  color: var(--accent-fjord);
+}
+
+.ai-msg-meta {
+  margin-top: 6px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: var(--ink-muted);
+}
+
+.ai-input-bar {
+  padding: 10px 12px;
+  border-top: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  display: flex;
+  gap: 7px;
+  align-items: flex-end;
+}
+
+.ai-input-bar textarea {
+  flex: 1;
+  padding: 7px 9px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  font-family: inherit;
+  font-size: 12.5px;
+  resize: none;
+  color: var(--ink-primary);
+  background: var(--bg-subtle);
+}
+
+.ai-input-bar textarea:focus {
+  outline: none;
+  border-color: var(--accent-fjord);
+  background: var(--bg-surface);
+}
+
+.ai-send-btn {
+  height: 36px;
+  width: 38px;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
 /* Responsive adjustments */
 @media (max-width: 1120px) {
   .topbar-controls {

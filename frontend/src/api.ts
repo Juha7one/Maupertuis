@@ -157,4 +157,41 @@ export const api = {
       body: form,
     });
   },
+
+  // AI Cartographer
+  getAiStatus: (ollamaUrl = 'http://127.0.0.1:11434') =>
+    jsonFetch<{
+      defaultModels: Record<string, string>;
+      serverKeys: Record<string, boolean>;
+      ollama: { online: boolean; url: string; models: string[] };
+    }>(`/api/ai/status?ollamaUrl=${encodeURIComponent(ollamaUrl)}`),
+
+  generateAiMap: (
+    payload: {
+      prompt: string;
+      provider: string;
+      model?: string;
+      ollamaUrl?: string;
+      currentProject?: MapProject;
+    },
+    apiKey?: string
+  ) => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (apiKey && apiKey.trim()) {
+      headers['X-AI-Api-Key'] = apiKey.trim();
+    }
+    return jsonFetch<{
+      reply: string;
+      action: string;
+      steps: string[];
+      harmonizeLayers: boolean;
+      providerUsed: string;
+      modelUsed: string;
+      project: MapProject | null;
+    }>('/api/ai/generate', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+  },
 };

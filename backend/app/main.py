@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from .basemaps import list_basemaps, load_basemap_topojson
+from .connectors.ai_agent import check_ai_status, run_ai_prompt
 from .connectors.geocoder import geocode_place
 from .connectors.lipas import LIPAS_PRESET_TYPES, query_lipas_sites
 from .connectors.prh import POPULAR_TOL_CODES, search_prh_companies
@@ -243,6 +244,39 @@ async def api_upload_parse(
         return parse_uploaded_file(file.filename or "data.csv", content, basemap_override=basemap or None)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Tiedoston luku epäonnistui: {exc}") from exc
+
+
+class AiPromptRequest(BaseModel):
+    prompt: str
+    provider: str = "builtin"
+    model: Optional[str] = None
+    ollamaUrl: str = "http://127.0.0.1:11434"
+    currentProject: Optional[dict[str, Any]] = None
+
+
+@app.get("/api/ai/status")
+async def api_ai_status(ollamaUrl: str = Query("http://127.0.0.1:11434")) -> dict[str, Any]:
+    return await check_ai_status(ollama_url=ollamaUrl)
+
+
+@app.post("/api/ai/generate")
+async def api_ai_generate(
+    req: AiPromptRequest,
+    x_ai_api_key: Optional[str] = Header(default=None, alias="X-AI-Api-Key"),
+) -> dict[str, Any]:
+    try:
+        return await run_ai_prompt(
+            prompt=req.prompt,
+            provider=req.provider,
+            model=req.model,
+            api_key=x_ai_api_key,
+            ollama_url=req.ollamaUrl,
+            current_project=req.currentProject,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"AI-kartturin suoritus epäonnistui: {exc}") from exc
 
 
 # Optionally serve built frontend bundle when running as a single-port server

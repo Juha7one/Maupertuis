@@ -1,0 +1,898 @@
+"""AI Cartographer: multi-provider (Gemini, Ollama, OpenAI, Claude, built-in) natural-language map generator & editor."""
+from __future__ import annotations
+
+import json
+import os
+import re
+from typing import Any, Optional
+
+import httpx
+
+from ..config import HTTP_TIMEOUT, USER_AGENT
+from ..presets import load_preset
+from ..spatial import analyze_population_in_radius
+from .geocoder import geocode_place
+from .lipas import LIPAS_PRESET_TYPES, query_lipas_sites
+from .prh import POPULAR_TOL_CODES, search_prh_companies
+from .uljas import CURATED_CN4_PRODUCTS, query_uljas_trade
+
+DEFAULT_MODELS: dict[str, str] = {
+    "gemini": "gemini-2.5-flash",
+    "ollama": "qwen2.5:7b",
+    "openai": "gpt-4.1-mini",
+    "anthropic": "claude-sonnet-4-20250514",
+    "builtin": "local-rules",
+}
+
+ENV_KEY_NAMES: dict[str, str] = {
+    "gemini": "GEMINI_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+}
+
+SYSTEM_PROMPT = """Olet Maupertuis-kartta-infograafistudion AI-kartturi.
+Tehtäväsi on kääntää käyttäjän suomen- tai englanninkielinen pyyntö tarkaksi JSON-toimintasuunnitelmaksi.
+ÄLÄ koskaan keksi virallisia tilastoja, jos oikea viranomaisrajapinta on käytettävissä! Käytä aina työkaluja.
+
+Palauta AINOASTAAN validi JSON-objekti tässä muodossa:
+{
+  "reply": "Lyhyt ystävällinen suomenkielinen selitys mitä tehtiin.",
+  "action": "tulli_uljas | lipas | prh | radius_population | preset | custom_points | custom_routes | edit_current",
+  "params": { ... },
+  "style": {
+    "theme": "nordic-editorial | scandi-minimal | nordic-forest | warm-terracotta | midnight-slate | print-mono",
+    "harmonizeLayers": true,
+    "title": "...",
+    "subtitle": "...",
+    "basemap": "finland_maakunnat | finland_kunnat | europe | world",
+    "projection": "finland | europe | equalEarth | naturalEarth | mercator",
+    "aspectRatio": "16:9 | 4:3 | 4:5 | 1:1",
+    "showGraticule": false,
+    "arcCurvature": -0.35,
+    "flipArcs": false,
+    "arcWidthMode": "proportional | fixed",
+    "arcMaxWidth": 6,
+    "showArrows": true,
+    "pointSizeField": "value | vertical | lifts",
+    "pointScale": 1.2,
+    "labelMode": "none | auto | all",
+    "labelFontSize": 11,
+    "palette": "greens | blues | terracotta | warm-amber | diverging-brown-teal | diverging-red-blue | viridis | greys",
+    "layerColor": "#185A70"
+  }
+}
+
+Käytettävissä olevat toiminnot (action + params):
+1. "tulli_uljas": Suomen ulkomaankauppa tuoteryhmittäin (Tulli Uljas API, aito viranomaisdata).
+   params: { "cn": "0406", "year": 2024, "scope": "europe" | "world" }
+   Esimerkkejä CN4-koodeista: 0406=juusto, 4407=sahatavara, 4802=paperi, 0901=kahvi, 2203=olut, 8703=henkilöautot, 0302=kala, 8517=puhelimet/verkkolaitteet, 7219=teräs, 2710=polttoaineet.
+2. "lipas": Suomen liikunta- ja ulkoilupaikat (LIPAS v2 API, aito data).
+   params: { "typeCode": 4110, "search": "" }
+   Tyyppikoodit: 4110=hiihtokeskukset, 3110=uimahallit, 2520=jäähallit, 1360=golfkentät, 204=laavut/kodat, 202=uimarannat, 1540=yleisurheilukentät, 4310=hyppyrimäet.
+3. "prh": Suomalaiset yritykset (PRH/YTJ API v3, aito data).
+   params: { "tol": "11050", "name": "", "location": "", "mode": "choropleth" | "points" }
+   TOL-esimerkkejä: 11050=panimot, 62010=ohjelmistot, 56101=ravintolat, 10510=meijerit/juusto, 16100=sahat, 02200=puunkorjuu, 41200=rakentaminen.
+4. "radius_population": Metrimittainen säde + oikea 5x5 km väestöruutulaskenta (Tilastokeskus WFS).
+   params: { "placeName": "Tampere", "radiusKm": 200 }
+5. "preset": Valmiit rikkaat esimerkit.
+   params: { "presetId": "kittila_flights | finland_ski_resorts | finland_logging_2025 | cheese_trade_2024 | jyvaskyla_350km | statfin_population_2025" }
+6. "custom_points": Jos aiheelle ei ole rajapintaa (esim. Suomen suurimmat järvet, satamat, yliopistot), listaa paikat ja arvot; taustapalvelu geokoodaa ne automaattisesti!
+   params: { "title": "...", "subtitle": "...", "basemap": "finland_maakunnat | europe | world", "unit": "...", "points": [{"name": "Helsinki", "placeQuery": "Helsinki, Finland", "value": 100}] }
+7. "custom_routes": Reitti- tai lentokartta (esim. lennot Rovaniemelle tai laivareitit); taustapalvelu geokoodaa lähtö- ja kohdepaikat!
+   params: { "title": "...", "subtitle": "...", "basemap": "europe | world | finland_maakunnat", "unit": "vuoroa/vk", "routes": [{"fromName": "Lontoo", "fromQuery": "London, UK", "toName": "Rovaniemi", "toQuery": "Rovaniemi, Finland", "value": 10}] }
+8. "edit_current": Muokkaa vain parhaillaan auki olevan kartan tyyliä, kaarevuutta, nuolia, nimiä, teemaa, kuplan mittaria tai otsikoita (käytä "style"-kenttää!).
+
+Jätä "style"-kenttään vain ne avaimet, joita pyyntö koskee. Jos käyttäjä pyytää kaartamaan viivoja ylöspäin, aseta arcCurvature negatiiviseksi (esim. -0.35), alaspäin positiiviseksi (0.35) tai suoraksi (0).
+"""
+
+
+async def check_ai_status(ollama_url: str = "http://127.0.0.1:11434") -> dict[str, Any]:
+    """Return available server-side API keys (boolean only!) and live Ollama status + installed models."""
+    server_keys = {
+        provider: bool(os.getenv(env_var))
+        for provider, env_var in ENV_KEY_NAMES.items()
+    }
+
+    ollama_online = False
+    ollama_models: list[str] = []
+    try:
+        async with httpx.AsyncClient(timeout=2.5) as client:
+            r = await client.get(f"{ollama_url.rstrip('/')}/api/tags")
+            if r.status_code == 200:
+                data = r.json()
+                ollama_models = [m.get("name", "") for m in data.get("models", []) if m.get("name")]
+                ollama_online = True
+    except Exception:
+        ollama_online = False
+
+    return {
+        "defaultModels": DEFAULT_MODELS,
+        "serverKeys": server_keys,
+        "ollama": {
+            "online": ollama_online,
+            "url": ollama_url,
+            "models": ollama_models,
+        },
+    }
+
+
+def _extract_json_block(text: str) -> dict[str, Any]:
+    cleaned = text.strip()
+    # Strip markdown fences if present
+    cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
+    cleaned = re.sub(r"\s*```$", "", cleaned)
+    try:
+        return json.loads(cleaned)
+    except json.JSONDecodeError:
+        m = re.search(r"\{.*\}", cleaned, flags=re.S)
+        if m:
+            return json.loads(m.group(0))
+        raise ValueError("Tekoäly ei palauttanut jäsenneltävää JSON-suunnitelmaa.")
+
+
+def _summarize_current_project(current_project: Optional[dict[str, Any]]) -> str:
+    if not current_project:
+        return "Ei auki olevaa karttaa."
+    layers_desc = [
+        f"- {l.get('name')} (id={l.get('id')}, type={l.get('type')}, sizeField={l.get('sizeField', 'value')}, arcCurvature={l.get('arcCurvature')})"
+        for l in current_project.get("layers", [])
+    ]
+    return (
+        f"Nykyinen kartta:\n"
+        f"Otsikko: {current_project.get('title')}\n"
+        f"Karttapohja: {current_project.get('basemap')}, Projektio: {current_project.get('projection')}, Teema: {current_project.get('theme')}\n"
+        f"Kerrokset:\n" + ("\n".join(layers_desc) if layers_desc else "(tyhjä)")
+    )
+
+
+async def _call_gemini(prompt: str, context: str, api_key: str, model: str) -> dict[str, Any]:
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    payload = {
+        "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+        "contents": [
+            {"role": "user", "parts": [{"text": f"{context}\n\nKäyttäjän pyyntö: {prompt}"}]}
+        ],
+        "generationConfig": {
+            "temperature": 0.2,
+            "responseMimeType": "application/json",
+        },
+    }
+    async with httpx.AsyncClient(timeout=40.0, headers={"User-Agent": USER_AGENT}) as client:
+        resp = await client.post(url, params={"key": api_key}, json=payload)
+        if resp.status_code >= 400:
+            raise ValueError(f"Gemini API virhe ({resp.status_code}): {resp.text[:220]}")
+        data = resp.json()
+    text = data["candidates"][0]["content"]["parts"][0]["text"]
+    return _extract_json_block(text)
+
+
+async def _call_ollama(prompt: str, context: str, ollama_url: str, model: str) -> dict[str, Any]:
+    url = f"{ollama_url.rstrip('/')}/api/chat"
+    payload = {
+        "model": model,
+        "stream": False,
+        "format": "json",
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": f"{context}\n\nKäyttäjän pyyntö: {prompt}"},
+        ],
+        "options": {"temperature": 0.2},
+    }
+    async with httpx.AsyncClient(timeout=90.0) as client:
+        resp = await client.post(url, json=payload)
+        if resp.status_code >= 400:
+            raise ValueError(f"Ollama virhe ({resp.status_code}): {resp.text[:220]}")
+        data = resp.json()
+    text = data.get("message", {}).get("content", "")
+    return _extract_json_block(text)
+
+
+async def _call_openai(prompt: str, context: str, api_key: str, model: str) -> dict[str, Any]:
+    url = "https://api.openai.com/v1/chat/completions"
+    payload = {
+        "model": model,
+        "temperature": 0.2,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": f"{context}\n\nKäyttäjän pyyntö: {prompt}"},
+        ],
+    }
+    async with httpx.AsyncClient(
+        timeout=40.0,
+        headers={"Authorization": f"Bearer {api_key}", "User-Agent": USER_AGENT},
+    ) as client:
+        resp = await client.post(url, json=payload)
+        if resp.status_code >= 400:
+            raise ValueError(f"OpenAI API virhe ({resp.status_code}): {resp.text[:220]}")
+        data = resp.json()
+    text = data["choices"][0]["message"]["content"]
+    return _extract_json_block(text)
+
+
+async def _call_anthropic(prompt: str, context: str, api_key: str, model: str) -> dict[str, Any]:
+    url = "https://api.anthropic.com/v1/messages"
+    payload = {
+        "model": model,
+        "max_tokens": 2048,
+        "temperature": 0.2,
+        "system": SYSTEM_PROMPT,
+        "messages": [
+            {"role": "user", "content": f"{context}\n\nKäyttäjän pyyntö: {prompt}"}
+        ],
+    }
+    async with httpx.AsyncClient(
+        timeout=40.0,
+        headers={
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+            "User-Agent": USER_AGENT,
+        },
+    ) as client:
+        resp = await client.post(url, json=payload)
+        if resp.status_code >= 400:
+            raise ValueError(f"Claude API virhe ({resp.status_code}): {resp.text[:220]}")
+        data = resp.json()
+    text = data["content"][0]["text"]
+    return _extract_json_block(text)
+
+
+def _builtin_parse_prompt(prompt: str) -> dict[str, Any]:
+    """Zero-key Finnish natural-language parser covering open-data tools and style/graphic edits."""
+    low = prompt.lower().strip()
+    style: dict[str, Any] = {}
+
+    # Detect theme keywords
+    if any(k in low for k in ("tumma", "yö", "dark", "midnight")):
+        style["theme"] = "midnight-slate"
+        style["harmonizeLayers"] = True
+    elif any(k in low for k in ("metsä", "luonto", "kanto", "vihreä teema", "forest")):
+        style["theme"] = "nordic-forest"
+        style["harmonizeLayers"] = True
+    elif any(k in low for k in ("terrakotta", "hiekka", "lämmin")):
+        style["theme"] = "warm-terracotta"
+        style["harmonizeLayers"] = True
+    elif any(k in low for k in ("mustavalko", "mv", "paino", "print")):
+        style["theme"] = "print-mono"
+        style["harmonizeLayers"] = True
+    elif any(k in low for k in ("minimalist", "skandinaavi", "valkoinen")):
+        style["theme"] = "scandi-minimal"
+        style["harmonizeLayers"] = True
+    elif "toimitus" in low:
+        style["theme"] = "nordic-editorial"
+        style["harmonizeLayers"] = True
+
+    # Detect graphic edit directives
+    if any(k in low for k in ("ylöspäin", "ylös", "pohjoiseen")):
+        style["arcCurvature"] = -0.38
+    elif any(k in low for k in ("alaspäin", "alas", "etelään")):
+        style["arcCurvature"] = 0.38
+    elif any(k in low for k in ("suora viiva", "suoriksi", "suorat viivat")):
+        style["arcCurvature"] = 0.0
+    elif any(k in low for k in ("käännä kaar", "käännä viiv")):
+        style["flipArcs"] = True
+
+    if any(k in low for k in ("nuol", "suunta")):
+        style["showArrows"] = "piilota" not in low and "pois" not in low
+
+    if any(k in low for k in ("kaikki nimet", "näytä nimet", "näytä hiihtokeskusten nimet")):
+        style["labelMode"] = "all"
+    elif any(k in low for k in ("piilota nimet", "ilman nimiä")):
+        style["labelMode"] = "none"
+
+    if "korkeusero" in low:
+        style["pointSizeField"] = "vertical"
+    elif "hissi" in low:
+        style["pointSizeField"] = "lifts"
+
+    if any(k in low for k in ("paksumma", "paksut viivat")):
+        style["arcMaxWidth"] = 9.0
+    elif any(k in low for k in ("ohuemma", "ohuet viivat")):
+        style["arcMaxWidth"] = 3.0
+
+    # 1. Radius + population analysis (e.g. "200 km säteellä Tampereesta", "350 km Jyväskylästä")
+    rad_match = re.search(r"(\d{2,4})\s*km", low)
+    if rad_match and any(k in low for k in ("säte", "etäis", "ympär", "väestö", "asukas", "asuu")):
+        km = int(rad_match.group(1))
+        place = "Jyväskylä"
+        city_map = {
+            "tampere": "Tampere",
+            "helsin": "Helsinki",
+            "jyväskyl": "Jyväskylä",
+            "oulu": "Oulu",
+            "turu": "Turku",
+            "kuopio": "Kuopio",
+            "rovaniem": "Rovaniemi",
+            "vaasa": "Vaasa",
+            "joensuu": "Joensuu",
+            "laht": "Lahti",
+            "pori": "Pori",
+            "lappeenran": "Lappeenranta",
+            "kajaani": "Kajaani",
+            "seinäjo": "Seinäjoki",
+            "mikkeli": "Mikkeli",
+            "kotka": "Kotka",
+            "kokkola": "Kokkola",
+            "kemi": "Kemi",
+        }
+        for stem, cname in city_map.items():
+            if stem in low:
+                place = cname
+                break
+        if place == "Jyväskylä" and "jyväskyl" not in low:
+            # Try extracting capitalized place name from original prompt
+            cap = re.findall(r"\b([A-ZÅÄÖ][a-zåäö\-]{2,})\b", prompt)
+            for c in reversed(cap):
+                if c.lower() not in ("laske", "näytä", "tee", "kuinka", "väestö", "suomen"):
+                    place = re.sub(r"(sta|stä|ssa|ssä|lla|llä|n)$", "", c)
+                    break
+        return {
+            "reply": f"Lasketaan väestö {km} km säteellä paikasta {place} (Tilastokeskus 5×5 km väestöruudukko).",
+            "action": "radius_population",
+            "params": {"placeName": place, "radiusKm": km},
+            "style": style,
+        }
+
+    # 2. Tulli Uljas international trade
+    if any(k in low for k in ("vienti", "tuonti", "ulkomaankauppa", "kauppa", "uljas")):
+        year_m = re.search(r"\b(201\d|202[0-4])\b", low)
+        year = int(year_m.group(1)) if year_m else 2024
+        scope = "world" if any(k in low for k in ("maailma", "glob", "world")) else "europe"
+        cn = "0406"
+        cn_match = re.search(r"\bcn\s*(\d{2,6})\b", low)
+        if cn_match:
+            cn = cn_match.group(1)
+        else:
+            product_keywords = [
+                ("kahvi", "0901"),
+                ("juusto", "0406"),
+                ("sahatavara", "4407"),
+                ("puu", "4407"),
+                ("paperi", "4802"),
+                ("kartonki", "4802"),
+                ("olut", "2203"),
+                ("kalja", "2203"),
+                ("auto", "8703"),
+                ("kala", "0302"),
+                ("lohi", "0302"),
+                ("puhelin", "8517"),
+                ("teräs", "7219"),
+                ("öljy", "2710"),
+                ("polttoaine", "2710"),
+            ]
+            for kw, code in product_keywords:
+                if kw in low:
+                    cn = code
+                    break
+        return {
+            "reply": f"Haetaan Tullin Uljas -rajapinnasta tuoteryhmän CN {cn} vienti ja tuonti ({year}).",
+            "action": "tulli_uljas",
+            "params": {"cn": cn, "year": year, "scope": scope},
+            "style": style,
+        }
+
+    # 3. LIPAS sports & recreation
+    lipas_keywords = [
+        (("hiihtokesku", "laskettelu"), 4110, "Hiihto- ja laskettelukeskukset"),
+        (("uimahall",), 3110, "Uimahallit"),
+        (("jäähall",), 2520, "Jäähallit"),
+        (("golf",), 1360, "Golfkentät"),
+        (("laavu", "kota", "kodat"), 204, "Laavut ja kodat"),
+        (("uimaranta", "uimaranna"), 202, "Uimarannat"),
+        (("yleisurheilu",), 1540, "Yleisurheilukentät"),
+        (("hyppyrimä",), 4310, "Hyppyrimäet"),
+    ]
+    for kws, tcode, label in lipas_keywords:
+        if any(k in low for k in kws) and not style.get("pointSizeField") and not style.get("labelMode"):
+            return {
+                "reply": f"Haetaan LIPAS-tietokannasta: {label}.",
+                "action": "lipas",
+                "params": {"typeCode": tcode, "search": ""},
+                "style": style,
+            }
+
+    # 4. PRH / YTJ companies
+    prh_keywords = [
+        (("panimo", "oluen valmistus"), "11050"),
+        (("ohjelmisto", "it-yritys", "softa"), "62010"),
+        (("ravintola",), "56101"),
+        (("meijeri",), "10510"),
+        (("saha", "sahateollisuus"), "16100"),
+        (("puunkorjuu",), "02200"),
+        (("rakennusyrity", "rakentamin"), "41200"),
+    ]
+    for kws, tol in prh_keywords:
+        if any(k in low for k in kws):
+            mode = "points" if "kupla" in low or "piste" in low else "choropleth"
+            return {
+                "reply": f"Haetaan PRH/YTJ-rekisteristä toimialan TOL {tol} yritykset.",
+                "action": "prh",
+                "params": {"tol": tol, "name": "", "location": "", "mode": mode},
+                "style": style,
+            }
+
+    # 5. Built-in presets by topic
+    if any(k in low for k in ("hakkuu", "metsänhakkuu")):
+        return {
+            "reply": "Avataan vuoden 2025 metsänhakkuukartta (Luke PxWeb).",
+            "action": "preset",
+            "params": {"presetId": "finland_logging_2025"},
+            "style": style,
+        }
+    if any(k in low for k in ("kittilä", "lentoreit", "suorat lennot")):
+        return {
+            "reply": "Avataan suorat lennot Euroopasta Kittilään.",
+            "action": "preset",
+            "params": {"presetId": "kittila_flights"},
+            "style": style,
+        }
+    if any(k in low for k in ("väkiluku", "kuntien väestö")):
+        return {
+            "reply": "Haetaan Suomen kuntien väkiluku 2025 (Tilastokeskus StatFin).",
+            "action": "preset",
+            "params": {"presetId": "statfin_population_2025"},
+            "style": style,
+        }
+
+    # 6. Pure style/edit request on current map
+    if style:
+        return {
+            "reply": "Päivitettiin auki olevan kartan ulkoasu ja grafiikka-asetukset.",
+            "action": "edit_current",
+            "params": {},
+            "style": style,
+        }
+
+    return {
+        "reply": (
+            "En tunnistanut pyyntöä pikamoodissa. Kokeile esim. '200 km säteellä Tampereesta', "
+            "'kahvin vienti ja tuonti 2024', 'Suomen uimahallit', 'Suomen panimot' tai valitse "
+            "asetuksista Gemini / paikallinen Ollama täyttä tekoälyä varten!"
+        ),
+        "action": "edit_current",
+        "params": {},
+        "style": {},
+    }
+
+
+def _apply_style_patch(project: dict[str, Any], style: dict[str, Any]) -> dict[str, Any]:
+    if not style:
+        return project
+    proj = json.loads(json.dumps(project))
+    for field in ("title", "subtitle", "source", "basemap", "projection", "aspectRatio", "showGraticule"):
+        if style.get(field) is not None:
+            proj[field] = style[field]
+
+    if style.get("theme"):
+        proj["theme"] = style["theme"]
+
+    for layer in proj.get("layers", []):
+        ltype = layer.get("type")
+        if ltype == "arcs":
+            if style.get("flipArcs"):
+                curr = layer.get("arcCurvature")
+                if curr is None:
+                    curr = 0.35
+                layer["arcCurvature"] = -curr if curr != 0 else -0.35
+            if style.get("arcCurvature") is not None:
+                layer["arcCurvature"] = float(style["arcCurvature"])
+            if style.get("arcWidthMode"):
+                layer["arcWidthMode"] = style["arcWidthMode"]
+            if style.get("arcMaxWidth") is not None:
+                layer["arcMaxWidth"] = float(style["arcMaxWidth"])
+            if style.get("showArrows") is not None:
+                layer["showArrows"] = bool(style["showArrows"])
+            if style.get("layerColor"):
+                layer["color"] = style["layerColor"]
+
+        elif ltype == "points":
+            if style.get("pointSizeField"):
+                layer["sizeField"] = style["pointSizeField"]
+                layer["sizeMode"] = "proportional"
+            if style.get("pointScale") is not None:
+                layer["pointScale"] = float(style["pointScale"])
+            if style.get("labelMode"):
+                layer["labelMode"] = style["labelMode"]
+                layer["showLabels"] = style["labelMode"] != "none"
+            if style.get("labelFontSize") is not None:
+                layer["labelFontSize"] = float(style["labelFontSize"])
+            if style.get("layerColor") and layer.get("sizeMode") != "density":
+                layer["color"] = style["layerColor"]
+
+        elif ltype == "choropleth":
+            if style.get("palette"):
+                layer["palette"] = style["palette"]
+
+    return proj
+
+
+async def execute_ai_plan(
+    plan: dict[str, Any],
+    current_project: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Execute a structured AI plan using verified real open-data connectors."""
+    action = str(plan.get("action", "edit_current")).strip()
+    params = plan.get("params") or {}
+    style = plan.get("style") or {}
+    reply = str(plan.get("reply") or "Kartta päivitetty.")
+    steps_done: list[str] = []
+
+    project: Optional[dict[str, Any]] = None
+
+    if action == "tulli_uljas":
+        cn = str(params.get("cn") or "0406")
+        year = int(params.get("year") or 2024)
+        scope = "world" if str(params.get("scope", "europe")).lower() == "world" else "europe"
+        res = await query_uljas_trade(cn_code=cn, year=year, scope=scope)
+        exp_str = str(res["totalExportMEur"]).replace(".", ",")
+        imp_str = str(res["totalImportMEur"]).replace(".", ",")
+        bm = "world" if scope == "world" else "europe"
+        project = {
+            "id": f"ai-uljas-{res['cnCode']}-{year}",
+            "title": f"{res['productLabel']} — vienti ja tuonti {year}",
+            "subtitle": f"Vienti {exp_str} milj. € (kulta) ja tuonti {imp_str} milj. € (petroli) — Tulli Uljas",
+            "source": f"Lähteet: {res['attribution']}, Natural Earth",
+            "basemap": bm,
+            "projection": "equalEarth" if scope == "world" else "europe",
+            "theme": "nordic-editorial",
+            "liveData": True,
+            "layers": [
+                {
+                    "id": "ai-uljas-bal",
+                    "type": "choropleth",
+                    "name": "Kauppatase (vienti − tuonti)",
+                    "visible": True,
+                    "palette": "diverging-brown-teal",
+                    "unit": "milj. €",
+                    "records": res["choroplethRecords"],
+                },
+                {
+                    "id": "ai-uljas-exp",
+                    "type": "arcs",
+                    "name": "Vienti Suomesta (milj. €)",
+                    "visible": True,
+                    "color": "#C47D1A",
+                    "opacity": 0.9,
+                    "arcCurvature": 0.35,
+                    "arcWidthMode": "proportional",
+                    "arcMaxWidth": 5.5,
+                    "unit": "milj. €",
+                    "arcs": res["exportArcs"],
+                },
+                {
+                    "id": "ai-uljas-imp",
+                    "type": "arcs",
+                    "name": "Tuonti Suomeen (milj. €)",
+                    "visible": True,
+                    "color": "#1E6B7B",
+                    "opacity": 0.85,
+                    "arcCurvature": -0.35,
+                    "arcWidthMode": "proportional",
+                    "arcMaxWidth": 5.5,
+                    "unit": "milj. €",
+                    "arcs": res["importArcs"],
+                },
+                {
+                    "id": "ai-uljas-hubs",
+                    "type": "points",
+                    "name": "Keskeiset kauppakumppanit",
+                    "visible": True,
+                    "color": "#1F2933",
+                    "sizeMode": "fixed",
+                    "showLabels": True,
+                    "points": res["points"],
+                },
+            ],
+        }
+        steps_done.append(f"Tulli Uljas CN {res['cnCode']} ({year}): {res['partnerCount']} maata")
+
+    elif action == "lipas":
+        tcode = int(params.get("typeCode") or 4110)
+        search = str(params.get("search") or "")
+        res = await query_lipas_sites(type_code=tcode, search=search, limit=120)
+        project = {
+            "id": f"ai-lipas-{tcode}",
+            "title": f"{res['typeName']} Suomessa",
+            "subtitle": f"LIPAS-tietokannasta haetut {res['count']} aktiivista kohdetta",
+            "source": f"Lähteet: {res['attribution']}, Tilastokeskus",
+            "basemap": "finland_maakunnat",
+            "projection": "finland",
+            "theme": "nordic-editorial",
+            "liveData": True,
+            "layers": [
+                {
+                    "id": f"ai-lipas-pts-{tcode}",
+                    "type": "points",
+                    "name": f"{res['typeName']} ({res['count']})",
+                    "visible": True,
+                    "color": "#185A70",
+                    "sizeMode": res["sizeMode"],
+                    "showLabels": True,
+                    "unit": res["unit"],
+                    "points": res["points"],
+                }
+            ],
+        }
+        steps_done.append(f"LIPAS v2: {res['count']} kohdetta ({res['typeName']})")
+
+    elif action == "prh":
+        tol = str(params.get("tol") or "")
+        name = str(params.get("name") or "")
+        location = str(params.get("location") or "")
+        mode = "points" if str(params.get("mode", "choropleth")) == "points" else "choropleth"
+        res = await search_prh_companies(name=name, location=location, main_business_line=tol)
+        layers = (
+            [
+                {
+                    "id": "ai-prh-choro",
+                    "type": "choropleth",
+                    "name": f"Yritykset kunnittain ({res['queryLabel']})",
+                    "visible": True,
+                    "palette": "terracotta",
+                    "scaleType": "log" if res["matchedMunicipalities"] > 25 else "linear",
+                    "unit": "yritystä",
+                    "records": res["choroplethRecords"],
+                }
+            ]
+            if mode == "choropleth"
+            else [
+                {
+                    "id": "ai-prh-pts",
+                    "type": "points",
+                    "name": f"Yrityskeskittymät ({res['queryLabel']})",
+                    "visible": True,
+                    "color": "#C45A32",
+                    "sizeMode": "proportional",
+                    "showLabels": True,
+                    "unit": "yritystä",
+                    "points": res["points"],
+                }
+            ]
+        )
+        project = {
+            "id": "ai-prh",
+            "title": f"Yritykset Suomessa — {res['queryLabel']}",
+            "subtitle": f"PRH/YTJ: {res['totalResults']:,} yritystä (kartalla {res['sampledCount']} yritystä, {res['matchedMunicipalities']} kuntaa)".replace(",", " "),
+            "source": f"Lähteet: {res['attribution']}, Tilastokeskus",
+            "basemap": "finland_kunnat",
+            "projection": "finland",
+            "theme": "nordic-editorial",
+            "liveData": True,
+            "layers": layers,
+        }
+        steps_done.append(f"PRH/YTJ: {res['sampledCount']} yritystä, {res['matchedMunicipalities']} kuntaa")
+
+    elif action == "radius_population":
+        place_name = str(params.get("placeName") or "Jyväskylä")
+        radius_km = float(params.get("radiusKm") or 200)
+        hits = await geocode_place(place_name, country_codes="fi")
+        if not hits:
+            raise ValueError(f"Paikkaa '{place_name}' ei löytynyt geokoodauksella.")
+        lon, lat = hits[0]["lon"], hits[0]["lat"]
+        clean_name = hits[0]["name"] or place_name
+        res = await analyze_population_in_radius(lon, lat, radius_km, place_name=clean_name)
+        pop_num = f"{res['populationInside']:,}".replace(",", " ") if res["populationInside"] else "–"
+        share_str = str(res["sharePercent"]).replace(".", ",") if res["sharePercent"] is not None else "–"
+        project = {
+            "id": f"ai-radius-{clean_name.lower()}-{int(radius_km)}",
+            "title": f"Väestö {int(radius_km)} km säteellä ({clean_name})",
+            "subtitle": f"Säteen sisällä asuu {pop_num} asukasta ({share_str} % Suomen väestöstä)",
+            "source": f"Lähde: {res['source']}",
+            "basemap": "finland_maakunnat",
+            "projection": "finland",
+            "theme": "nordic-editorial",
+            "liveData": res["live"],
+            "analysisSummary": {
+                "placeName": clean_name,
+                "radiusKm": int(radius_km),
+                "populationInside": res["populationInside"],
+                "finlandTotal": res["finlandTotal"],
+                "sharePercent": res["sharePercent"],
+                "gridCellsInside": res["gridCellsInside"],
+            },
+            "layers": [
+                {
+                    "id": "ai-radius-buffer",
+                    "type": "buffer",
+                    "name": f"{int(radius_km)} km säde ({clean_name})",
+                    "visible": True,
+                    "color": "#C85A32",
+                    "fillOpacity": 0.08,
+                    "geojson": res["bufferGeojson"],
+                },
+                {
+                    "id": "ai-radius-density",
+                    "type": "points",
+                    "name": "Väestötiheys (5×5 km ruudut)",
+                    "visible": True,
+                    "color": "#D97736",
+                    "sizeMode": "density",
+                    "showLabels": False,
+                    "opacity": 0.55,
+                    "unit": "as./ruutu",
+                    "points": res["densityPoints"],
+                },
+                {
+                    "id": "ai-radius-center",
+                    "type": "points",
+                    "name": clean_name,
+                    "visible": True,
+                    "color": "#C85A32",
+                    "sizeMode": "fixed",
+                    "showLabels": True,
+                    "points": [{"name": clean_name, "lon": lon, "lat": lat, "value": 1, "highlight": True, "showLabel": True}],
+                },
+            ],
+        }
+        steps_done.append(f"Tilastokeskus 5×5 km WFS: {pop_num} as. ({share_str} %)")
+
+    elif action == "preset":
+        pid = str(params.get("presetId") or "jyvaskyla_350km")
+        project = await load_preset(pid)
+        steps_done.append(f"Ladattu karttapohja: {pid}")
+
+    elif action == "custom_points":
+        bm = str(params.get("basemap") or "finland_maakunnat")
+        country_hint = "fi" if bm.startswith("finland") else ""
+        pts = []
+        for item in (params.get("points") or [])[:25]:
+            q = str(item.get("placeQuery") or item.get("name") or "")
+            if not q:
+                continue
+            hits = await geocode_place(q, country_codes=country_hint)
+            if hits:
+                pts.append({
+                    "name": str(item.get("name") or hits[0]["name"]),
+                    "lon": hits[0]["lon"],
+                    "lat": hits[0]["lat"],
+                    "value": float(item.get("value") or 1),
+                    "showLabel": True,
+                })
+        project = {
+            "id": "ai-custom-points",
+            "title": str(params.get("title") or "Tekoälyn luoma pistekartta"),
+            "subtitle": str(params.get("subtitle") or "Alustava aineisto — tarkista ja muokkaa Data-välilehdellä"),
+            "source": "Lähde: Tekoälyn koostama luonnos (tarkista Data-välilehdellä), OSM Nominatim",
+            "basemap": bm,
+            "projection": "finland" if bm.startswith("finland") else ("europe" if bm == "europe" else "equalEarth"),
+            "theme": "nordic-editorial",
+            "layers": [
+                {
+                    "id": "ai-pts",
+                    "type": "points",
+                    "name": str(params.get("title") or "Kohteet")[:36],
+                    "visible": True,
+                    "color": "#185A70",
+                    "sizeMode": "proportional",
+                    "showLabels": True,
+                    "unit": str(params.get("unit") or ""),
+                    "points": pts,
+                }
+            ],
+        }
+        steps_done.append(f"Geokoodattu {len(pts)} kohdetta (OSM Nominatim)")
+
+    elif action == "custom_routes":
+        bm = str(params.get("basemap") or "europe")
+        country_hint = "fi" if bm.startswith("finland") else ""
+        arcs = []
+        pts_map: dict[str, dict[str, Any]] = {}
+        for item in (params.get("routes") or [])[:20]:
+            fq = str(item.get("fromQuery") or item.get("fromName") or "")
+            tq = str(item.get("toQuery") or item.get("toName") or "")
+            if not fq or not tq:
+                continue
+            fh = await geocode_place(fq, country_codes=country_hint)
+            th = await geocode_place(tq, country_codes=country_hint)
+            if fh and th:
+                fn = str(item.get("fromName") or fh[0]["name"])
+                tn = str(item.get("toName") or th[0]["name"])
+                val = float(item.get("value") or 1)
+                arcs.append({
+                    "from": [fh[0]["lon"], fh[0]["lat"]],
+                    "to": [th[0]["lon"], th[0]["lat"]],
+                    "fromName": fn,
+                    "toName": tn,
+                    "value": val,
+                })
+                pts_map.setdefault(fn, {"name": fn, "lon": fh[0]["lon"], "lat": fh[0]["lat"], "value": val, "showLabel": True})
+                pts_map.setdefault(tn, {"name": tn, "lon": th[0]["lon"], "lat": th[0]["lat"], "value": val, "highlight": True, "showLabel": True})
+        project = {
+            "id": "ai-custom-routes",
+            "title": str(params.get("title") or "Tekoälyn luoma reittikartta"),
+            "subtitle": str(params.get("subtitle") or "Alustava aineisto — tarkista ja muokkaa Data-välilehdellä"),
+            "source": "Lähde: Tekoälyn koostama luonnos (tarkista Data-välilehdellä), OSM Nominatim",
+            "basemap": bm,
+            "projection": "finland" if bm.startswith("finland") else ("europe" if bm == "europe" else "equalEarth"),
+            "theme": "nordic-editorial",
+            "layers": [
+                {
+                    "id": "ai-arcs",
+                    "type": "arcs",
+                    "name": "Reitit",
+                    "visible": True,
+                    "color": "#0F5C78",
+                    "opacity": 0.88,
+                    "arcCurvature": -0.32,
+                    "arcWidthMode": "proportional",
+                    "arcMaxWidth": 5.5,
+                    "showArrows": True,
+                    "unit": str(params.get("unit") or ""),
+                    "arcs": arcs,
+                },
+                {
+                    "id": "ai-route-pts",
+                    "type": "points",
+                    "name": "Kaupungit",
+                    "visible": True,
+                    "color": "#C85A32",
+                    "sizeMode": "fixed",
+                    "showLabels": True,
+                    "points": list(pts_map.values()),
+                },
+            ],
+        }
+        steps_done.append(f"Geokoodattu {len(arcs)} reittiä (OSM Nominatim)")
+
+    else:
+        # edit_current
+        if current_project:
+            project = current_project
+            if style:
+                steps_done.append("Muokattu nykyisen kartan asetuksia")
+
+    if project is not None and style:
+        project = _apply_style_patch(project, style)
+        if style.get("theme"):
+            steps_done.append(f"Teema: {style['theme']}")
+
+    return {
+        "reply": reply,
+        "action": action,
+        "steps": steps_done,
+        "harmonizeLayers": bool(style.get("harmonizeLayers")),
+        "project": project,
+    }
+
+
+async def run_ai_prompt(
+    prompt: str,
+    provider: str = "builtin",
+    model: Optional[str] = None,
+    api_key: Optional[str] = None,
+    ollama_url: str = "http://127.0.0.1:11434",
+    current_project: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Plan and execute a user's map prompt using the selected AI provider."""
+    clean_prompt = prompt.strip()
+    if not clean_prompt:
+        raise ValueError("Kirjoita pyyntö kartan luomiseksi tai muokkaamiseksi.")
+
+    prov = provider.strip().lower()
+    eff_model = (model or "").strip() or DEFAULT_MODELS.get(prov, "gemini-2.5-flash")
+    context = _summarize_current_project(current_project)
+
+    # Resolve user-supplied key first (BYOK), then optional local server env fallback
+    eff_key = (api_key or "").strip() or (os.getenv(ENV_KEY_NAMES[prov]) if prov in ENV_KEY_NAMES else "")
+
+    if prov == "gemini":
+        if not eff_key:
+            raise ValueError("Gemini vaatii API-avaimen (syötä oma avain asetuksiin tai aseta GEMINI_API_KEY).")
+        plan = await _call_gemini(clean_prompt, context, eff_key, eff_model)
+    elif prov == "ollama":
+        plan = await _call_ollama(clean_prompt, context, ollama_url, eff_model)
+    elif prov == "openai":
+        if not eff_key:
+            raise ValueError("OpenAI vaatii API-avaimen (syötä oma avain asetuksiin tai aseta OPENAI_API_KEY).")
+        plan = await _call_openai(clean_prompt, context, eff_key, eff_model)
+    elif prov == "anthropic":
+        if not eff_key:
+            raise ValueError("Claude vaatii API-avaimen (syötä oma avain asetuksiin tai aseta ANTHROPIC_API_KEY).")
+        plan = await _call_anthropic(clean_prompt, context, eff_key, eff_model)
+    else:
+        plan = _builtin_parse_prompt(clean_prompt)
+
+    result = await execute_ai_plan(plan, current_project=current_project)
+    result["providerUsed"] = prov
+    result["modelUsed"] = eff_model
+    return result
