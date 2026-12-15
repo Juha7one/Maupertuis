@@ -157,7 +157,7 @@ def test_ai_negative_color_and_ski_profit_prompt():
 def test_ai_multi_ring_muurame_with_roads():
     rh = client.get("/api/health")
     assert rh.status_code == 200
-    assert rh.json().get("version") == "0.6.0"
+    assert rh.json().get("version") == "0.7.0"
 
     r = client.post(
         "/api/ai/generate",
@@ -232,6 +232,60 @@ def test_ai_followup_append_ski_resorts_inside_buffers():
     ski_pts = ski_layers[0]["points"]
     assert 10 <= len(ski_pts) < 84
     assert "ympyröiden sisälle" in body_b["reply"]
+
+
+def test_ai_single_combined_prompt_and_density_label_guard():
+    blank_project = {
+        "id": "custom-blank",
+        "title": "Uusi kartta",
+        "subtitle": "Lisää dataa Lähteet- tai Data-välilehdeltä ja muotoile Tyyli-näkymässä",
+        "source": "Lähde: oma aineisto / avoin data",
+        "basemap": "finland_maakunnat",
+        "projection": "finland",
+        "theme": "nordic-editorial",
+        "layers": [],
+    }
+    r = client.post(
+        "/api/ai/generate",
+        json={
+            "prompt": (
+                "Lisää Muurameen johtavat tiet sekä vaihdetaan väestötarkastelu neljään sädealueeseen "
+                "(50/100/250/350 km) käyttäen oikeaa Tilastokeskuksen ruutuaineistoa. Haluan kolme ympyrää "
+                "Muuramen ympärillä ja jokaiselle oman numeron jossa väestömäärä. "
+                "Ja sitten tämän B:Lisää ympyröiden sisälle myös hiihtokeskukset"
+            ),
+            "provider": "builtin",
+            "currentProject": blank_project,
+        },
+    )
+    assert r.status_code == 200
+    proj = r.json()["project"]
+    assert "Lisää dataa" not in proj["subtitle"]
+    assert [ring["radiusKm"] for ring in proj["analysisSummary"]["rings"]] == [50, 100, 250, 350]
+    assert len([l for l in proj["layers"] if l["type"] == "buffer"]) == 4
+    assert len([l for l in proj["layers"] if l["type"] == "lines"]) == 1
+    ski_layers = [l for l in proj["layers"] if l["id"] == "ai-lipas-pts-4110"]
+    assert len(ski_layers) == 1
+    assert 10 <= len(ski_layers[0]["points"]) < 84
+    density_layers = [l for l in proj["layers"] if l.get("sizeMode") == "density"]
+    assert len(density_layers) == 1
+    assert density_layers[0]["showLabels"] is False
+
+    # Asking to show all labels must NEVER turn on labels on the 5x5km density grid layer
+    r_lbl = client.post(
+        "/api/ai/generate",
+        json={
+            "prompt": "Näytä kaikki nimet",
+            "provider": "builtin",
+            "currentProject": proj,
+        },
+    )
+    assert r_lbl.status_code == 200
+    proj2 = r_lbl.json()["project"]
+    dens2 = [l for l in proj2["layers"] if l.get("sizeMode") == "density"][0]
+    assert dens2["showLabels"] is False
+    assert dens2.get("labelMode") != "all"
+
 
 
 

@@ -98,8 +98,17 @@ Palauta AINOASTAAN validi JSON-objekti tässä muodossa:
   }
 }
 
-TÄRKEÄÄ KERROSTEN LISÄÄMISESTÄ NYKYISEEN KARTTAAN:
-- Jos käyttäjä pyytää LISÄÄMÄÄN uuden aineiston parhaillaan auki olevan kartan päälle (esim. "Lisää ympyröiden sisälle myös hiihtokeskukset" tai "Lisää karttaan uimahallit"), ÄLÄ käytä pelkkää "edit_current"-toimintoa! Käytä oikeaa datatoimintoa ("lipas", "prh", "custom_points", "custom_routes") ja aseta params-kenttään:
+TÄRKEÄÄ KERROSTEN LISÄÄMISESTÄ JA MONIVAIHEISISTA PYYNNÖISTÄ:
+- Jos käyttäjä pyytää SAMASSA viestissä useita eri aineistoja (esim. sädeympyrät + tiet JA niiden sisälle hiihtokeskukset), palauta "actions"-taulukko, joka suoritetaan peräkkäin:
+  {
+    "reply": "Lyhyt selitys...",
+    "actions": [
+      { "action": "radius_population", "params": { "placeName": "Muurame", "radiiKm": [50, 100, 250, 350], "includeRoads": true } },
+      { "action": "lipas", "params": { "typeCode": 4110, "appendToCurrent": true, "filterInsideBuffer": true } }
+    ],
+    "style": { ... }
+  }
+- Jos käyttäjä pyytää LISÄÄMÄÄN uuden aineiston parhaillaan auki olevan kartan päälle (esim. "Lisää ympyröiden sisälle myös hiihtokeskukset"), ÄLÄ käytä pelkkää "edit_current"-toimintoa! Käytä oikeaa datatoimintoa ("lipas", "prh", "custom_points", "custom_routes") ja aseta params-kenttään:
   - "appendToCurrent": true  (säilyttää nykyisen kartan ympyrät, tiet ja kerrokset ja lisää uuden kerroksen niiden päälle!)
   - "filterInsideBuffer": true  (jos käyttäjä pyytää kohteet nykyisten sädeympyröiden sisälle, suodattaa pisteet tarkasti ympyröiden sisään!)
 
@@ -615,6 +624,74 @@ def _merge_layers_into_project(
     return proj, ring_counts, total_before, total_after
 
 
+def _extract_radius_step(prompt: str) -> Optional[dict[str, Any]]:
+    low = prompt.lower()
+    radii_found = _extract_radii_from_text(prompt)
+    if not radii_found:
+        return None
+    if not any(k in low for k in ("säte", "säde", "etäis", "ympär", "ympyr", "väestö", "asukas", "asuu", "ruutu")):
+        return None
+    place = _extract_finnish_place_name(prompt)
+    include_roads = _wants_roads_from_text(prompt)
+    return {
+        "action": "radius_population",
+        "params": {
+            "placeName": place,
+            "radiiKm": radii_found,
+            "radiusKm": radii_found[-1],
+            "includeRoads": include_roads,
+        },
+    }
+
+
+def _detect_overlay_step(prompt: str) -> Optional[dict[str, Any]]:
+    low = prompt.lower()
+    lipas_keywords = [
+        (("hiihtokesku", "laskettelu"), 4110),
+        (("uimahall",), 3110),
+        (("jäähall",), 2520),
+        (("golf",), 1360),
+        (("laavu", "kota", "kodat"), 204),
+        (("uimaranta", "uimaranna"), 202),
+        (("yleisurheilu",), 1540),
+        (("hyppyrimä",), 4310),
+    ]
+    for kws, tcode in lipas_keywords:
+        if any(k in low for k in kws):
+            return {
+                "action": "lipas",
+                "params": {
+                    "typeCode": tcode,
+                    "search": "",
+                    "appendToCurrent": True,
+                    "filterInsideBuffer": True,
+                },
+            }
+    prh_keywords = [
+        (("panimo", "oluen valmistus"), "11050"),
+        (("ohjelmisto", "it-yritys", "softa"), "62010"),
+        (("ravintola",), "56101"),
+        (("meijeri",), "10510"),
+        (("saha", "sahateollisuus"), "16100"),
+        (("puunkorjuu",), "02200"),
+        (("rakennusyrity", "rakentamin"), "41200"),
+    ]
+    for kws, tol in prh_keywords:
+        if any(k in low for k in kws):
+            return {
+                "action": "prh",
+                "params": {
+                    "tol": tol,
+                    "name": "",
+                    "location": "",
+                    "mode": "points",
+                    "appendToCurrent": True,
+                    "filterInsideBuffer": True,
+                },
+            }
+    return None
+
+
 def _builtin_parse_prompt(
     prompt: str,
     current_project: Optional[dict[str, Any]] = None,
@@ -671,22 +748,23 @@ def _builtin_parse_prompt(
     elif any(k in low for k in ("ohuemma", "ohuet viivat")):
         style["arcMaxWidth"] = 3.0
 
-    # 1. Radius + population analysis (single or multi-ring: e.g. "50/100/250 km Muurame + tiet", "200 km Tampereesta")
-    radii_found = _extract_radii_from_text(prompt)
-    if radii_found and any(k in low for k in ("säte", "säde", "etäis", "ympär", "ympyr", "väestö", "asukas", "asuu", "ruutu")):
-        place = _extract_finnish_place_name(prompt)
-        include_roads = _wants_roads_from_text(prompt)
-        radii_str = " / ".join(f"{r}" for r in radii_found)
-        roads_note = " sekä johtavat päämaantiet" if include_roads else ""
+    # 1. Radius + population analysis (supports compound prompts like "50/100/250/350 km Muurame + tiet + hiihtokeskukset"!)
+    rad_step = _extract_radius_step(prompt)
+    if rad_step:
+        p = rad_step["params"]
+        radii_str = " / ".join(f"{r}" for r in p["radiiKm"])
+        roads_note = " sekä johtavat päämaantiet" if p["includeRoads"] else ""
+        overlay_step = _detect_overlay_step(prompt)
+        if overlay_step:
+            return {
+                "reply": f"Lasketaan väestö säteillä {radii_str} km ({p['placeName']}){roads_note} ja lisätään pyydetyt kohteet ympyröiden sisälle.",
+                "actions": [rad_step, overlay_step],
+                "style": style,
+            }
         return {
-            "reply": f"Lasketaan väestö säteillä {radii_str} km paikasta {place} (Tilastokeskus 5×5 km väestöruudukko){roads_note}.",
+            "reply": f"Lasketaan väestö säteillä {radii_str} km paikasta {p['placeName']} (Tilastokeskus 5×5 km väestöruudukko){roads_note}.",
             "action": "radius_population",
-            "params": {
-                "placeName": place,
-                "radiiKm": radii_found,
-                "radiusKm": radii_found[-1],
-                "includeRoads": include_roads,
-            },
+            "params": p,
             "style": style,
         }
 
@@ -918,19 +996,20 @@ def _apply_style_patch(project: dict[str, Any], style: dict[str, Any]) -> dict[s
                 layer["color"] = style["layerColor"]
 
         elif ltype == "points":
-            if style.get("pointSizeField"):
+            is_density = layer.get("sizeMode") == "density"
+            if style.get("pointSizeField") and not is_density:
                 layer["sizeField"] = style["pointSizeField"]
                 layer["sizeMode"] = "proportional"
-            if style.get("pointScale") is not None:
+            if style.get("pointScale") is not None and not is_density:
                 layer["pointScale"] = float(style["pointScale"])
-            if style.get("labelMode"):
+            if style.get("labelMode") and not is_density:
                 layer["labelMode"] = style["labelMode"]
                 layer["showLabels"] = style["labelMode"] != "none"
-            if style.get("labelFontSize") is not None:
+            if style.get("labelFontSize") is not None and not is_density:
                 layer["labelFontSize"] = float(style["labelFontSize"])
-            if style.get("layerColor") and layer.get("sizeMode") != "density":
+            if style.get("layerColor") and not is_density:
                 layer["color"] = style["layerColor"]
-            if style.get("negativeColor") and layer.get("sizeMode") != "density":
+            if style.get("negativeColor") and not is_density:
                 layer["negativeColor"] = style["negativeColor"]
 
         elif ltype == "choropleth":
@@ -944,14 +1023,66 @@ async def execute_ai_plan(
     plan: dict[str, Any],
     current_project: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
-    """Execute a structured AI plan using verified real open-data connectors."""
+    """Execute a single-step or multi-step structured AI plan using verified real open-data connectors."""
+    # Multi-step pipeline: execute each action sequentially, feeding each step's project into the next
+    raw_actions = plan.get("actions")
+    if isinstance(raw_actions, list) and len(raw_actions) > 0:
+        working_project = current_project
+        all_steps: list[str] = []
+        replies: list[str] = []
+        last_action = "multi"
+        for idx, sub in enumerate(raw_actions[:4]):
+            if not isinstance(sub, dict):
+                continue
+            sub_plan = {
+                "action": sub.get("action", "edit_current"),
+                "params": dict(sub.get("params") or {}),
+                "style": dict(sub.get("style") or {}),
+                "reply": sub.get("reply") or "",
+            }
+            # Subsequent steps automatically append onto the project produced by earlier steps
+            if idx > 0 and sub_plan["action"] in ("lipas", "lipas_custom_metric", "prh", "custom_points", "custom_routes"):
+                sub_plan["params"].setdefault("appendToCurrent", True)
+            sub_res = await execute_ai_plan(sub_plan, current_project=working_project)
+            if sub_res.get("project") is not None:
+                working_project = sub_res["project"]
+            all_steps.extend(sub_res.get("steps") or [])
+            if sub_res.get("reply"):
+                replies.append(str(sub_res["reply"]))
+            last_action = str(sub_res.get("action") or last_action)
+
+        top_style = plan.get("style") or {}
+        if working_project is not None and top_style:
+            eff_style = dict(top_style)
+            eff_style.pop("layerColor", None)
+            if eff_style:
+                working_project = _apply_style_patch(working_project, eff_style)
+                if eff_style.get("theme"):
+                    all_steps.append(f"Teema: {eff_style['theme']}")
+
+        combined_reply = " ".join(r for r in replies if r) or str(plan.get("reply") or "Kartta päivitetty.")
+        return {
+            "reply": combined_reply,
+            "action": last_action,
+            "steps": all_steps,
+            "harmonizeLayers": bool(top_style.get("harmonizeLayers")),
+            "project": working_project,
+        }
+
+    # Treat blank "Uusi" project (0 layers) as non-appendable so placeholder subtitles are not preserved
+    has_existing_layers = bool(current_project and current_project.get("layers"))
+    effective_current = current_project if has_existing_layers else None
+
     action = str(plan.get("action", "edit_current")).strip()
-    params = plan.get("params") or {}
+    params = dict(plan.get("params") or {})
+    if not has_existing_layers:
+        params["appendToCurrent"] = False
     style = plan.get("style") or {}
     reply = str(plan.get("reply") or "Kartta päivitetty.")
     steps_done: list[str] = []
 
     project: Optional[dict[str, Any]] = None
+    current_project = effective_current
 
     if action == "tulli_uljas":
         cn = str(params.get("cn") or "0406")
@@ -1617,33 +1748,72 @@ async def run_ai_prompt(
     else:
         plan = _builtin_parse_prompt(clean_prompt, current_project=current_project)
 
-    # Safety-net 1: if a cloud LLM emitted edit_current for a concrete data-overlay request (e.g. "Lisää ympyröiden sisälle hiihtokeskukset"), rescue via built-in tool matcher while keeping any style tweaks
-    if plan.get("action") == "edit_current":
+    # Normalize single-action vs multi-action plan for uniform safety-net enrichment across all AI providers
+    has_multi = isinstance(plan.get("actions"), list) and len(plan["actions"]) > 0
+    step_list: list[dict[str, Any]] = (
+        [dict(s) for s in plan["actions"] if isinstance(s, dict)]
+        if has_multi
+        else [{"action": plan.get("action", "edit_current"), "params": dict(plan.get("params") or {})}]
+    )
+
+    # Safety-net 1: if a cloud LLM emitted edit_current for a concrete data request, rescue via built-in tool matcher
+    if len(step_list) == 1 and step_list[0].get("action") == "edit_current":
         fallback_plan = _builtin_parse_prompt(clean_prompt, current_project=current_project)
-        if fallback_plan.get("action") != "edit_current":
-            merged_style = {**(fallback_plan.get("style") or {}), **(plan.get("style") or {})}
-            plan = {**fallback_plan, "style": merged_style}
+        if isinstance(fallback_plan.get("actions"), list) and fallback_plan["actions"]:
+            step_list = [dict(s) for s in fallback_plan["actions"]]
+            plan["style"] = {**(fallback_plan.get("style") or {}), **(plan.get("style") or {})}
+        elif fallback_plan.get("action") != "edit_current":
+            step_list = [{"action": fallback_plan["action"], "params": dict(fallback_plan.get("params") or {})}]
+            plan["style"] = {**(fallback_plan.get("style") or {}), **(plan.get("style") or {})}
 
-    # Safety-net 2: enrich radius_population plans with explicit multi-radii or roads from the prompt
-    if plan.get("action") == "radius_population":
-        p_params = plan.setdefault("params", {})
-        prompt_radii = _extract_radii_from_text(clean_prompt)
-        if len(prompt_radii) > 1 and (not isinstance(p_params.get("radiiKm"), list) or len(p_params.get("radiiKm", [])) < 2):
-            p_params["radiiKm"] = prompt_radii
-        if _wants_roads_from_text(clean_prompt) and p_params.get("includeRoads") is not False:
-            p_params["includeRoads"] = True
+    # Safety-net 2: compound prompt rescue (e.g. user requested BOTH Muurame 50/100/250/350 km + roads AND ski resorts in one prompt, but cloud LLM only emitted 'lipas' or only 'radius_population')
+    prompt_rad_step = _extract_radius_step(clean_prompt)
+    prompt_ov_step = _detect_overlay_step(clean_prompt)
+    if prompt_rad_step and not any(s.get("action") == "radius_population" for s in step_list):
+        step_list.insert(0, prompt_rad_step)
+    if prompt_rad_step and prompt_ov_step and not any(s.get("action") == prompt_ov_step["action"] for s in step_list):
+        step_list.append(prompt_ov_step)
 
-    # Safety-net 3: enrich overlay data actions when the user clearly asked to ADD layers to the open map / inside circles
-    if plan.get("action") in ("lipas", "lipas_custom_metric", "prh", "custom_points", "custom_routes") and current_project:
-        p_params = plan.setdefault("params", {})
-        if _wants_filter_inside_buffer(clean_prompt, current_project):
-            if p_params.get("filterInsideBuffer") is not False:
-                p_params["filterInsideBuffer"] = True
-            if p_params.get("appendToCurrent") is not False:
+    # Safety-net 3: enrich each step's params (multi-radii, roads, additive overlay, buffer filtering)
+    prompt_radii = _extract_radii_from_text(clean_prompt)
+    wants_roads = _wants_roads_from_text(clean_prompt)
+    has_prior_radius = any(s.get("action") == "radius_population" for s in step_list)
+    for idx, step in enumerate(step_list):
+        act = step.get("action")
+        p_params = step.setdefault("params", {})
+        if act == "radius_population":
+            if len(prompt_radii) > 1 and (not isinstance(p_params.get("radiiKm"), list) or len(p_params.get("radiiKm", [])) < 2):
+                p_params["radiiKm"] = prompt_radii
+            if wants_roads and p_params.get("includeRoads") is not False:
+                p_params["includeRoads"] = True
+        elif act in ("lipas", "lipas_custom_metric", "prh", "custom_points", "custom_routes"):
+            if idx > 0 and has_prior_radius:
                 p_params["appendToCurrent"] = True
-        elif _wants_append_to_current(clean_prompt, current_project):
-            if p_params.get("appendToCurrent") is not False:
-                p_params["appendToCurrent"] = True
+                if p_params.get("filterInsideBuffer") is not False:
+                    p_params["filterInsideBuffer"] = True
+            elif current_project and current_project.get("layers"):
+                if _wants_filter_inside_buffer(clean_prompt, current_project):
+                    if p_params.get("filterInsideBuffer") is not False:
+                        p_params["filterInsideBuffer"] = True
+                    if p_params.get("appendToCurrent") is not False:
+                        p_params["appendToCurrent"] = True
+                elif _wants_append_to_current(clean_prompt, current_project):
+                    if p_params.get("appendToCurrent") is not False:
+                        p_params["appendToCurrent"] = True
+
+    if len(step_list) > 1:
+        plan = {
+            "reply": plan.get("reply") or "",
+            "actions": step_list,
+            "style": plan.get("style") or {},
+        }
+    else:
+        plan = {
+            "reply": plan.get("reply") or "",
+            "action": step_list[0].get("action", "edit_current"),
+            "params": step_list[0].get("params") or {},
+            "style": plan.get("style") or {},
+        }
 
     result = await execute_ai_plan(plan, current_project=current_project)
     result["providerUsed"] = prov

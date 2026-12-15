@@ -1577,60 +1577,56 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                   </div>
                                 )}
 
-                                {layer.sizeMode !== 'density' && (
-                                  <>
-                                    <div className="two-col-row">
-                                      <label className="field-label">
-                                        Nimien näyttö
-                                        <select
-                                          id={`label-mode-${layer.id}`}
-                                          className="compact-select"
-                                          value={layer.labelMode || (layer.showLabels ? 'auto' : 'none')}
-                                          onChange={(e) => {
-                                            const mode = e.target.value as LabelMode;
-                                            onUpdateLayer(layer.id, {
-                                              labelMode: mode,
-                                              showLabels: mode !== 'none',
-                                            });
-                                          }}
-                                        >
-                                          <option value="none">Piilota nimet</option>
-                                          <option value="auto">Siisti (automaattinen)</option>
-                                          <option value="all">Näytä kaikki nimet</option>
-                                        </select>
-                                      </label>
-                                      <label className="field-label">
-                                        Teksti ({layer.labelFontSize ?? 10.5} px)
-                                        <input
-                                          type="range"
-                                          min={8}
-                                          max={18}
-                                          step={0.5}
-                                          value={layer.labelFontSize ?? 10.5}
-                                          onChange={(e) =>
-                                            onUpdateLayer(layer.id, { labelFontSize: Number(e.target.value) })
-                                          }
-                                        />
-                                      </label>
-                                    </div>
+                                <div className="two-col-row">
+                                  <label className="field-label">
+                                    Nimien näyttö
+                                    <select
+                                      id={`label-mode-${layer.id}`}
+                                      className="compact-select"
+                                      value={layer.labelMode || (layer.showLabels ? 'auto' : 'none')}
+                                      onChange={(e) => {
+                                        const mode = e.target.value as LabelMode;
+                                        onUpdateLayer(layer.id, {
+                                          labelMode: mode,
+                                          showLabels: mode !== 'none',
+                                        });
+                                      }}
+                                    >
+                                      <option value="none">Piilota nimet</option>
+                                      <option value="auto">Siisti (automaattinen)</option>
+                                      <option value="all">Näytä kaikki nimet</option>
+                                    </select>
+                                  </label>
+                                  <label className="field-label">
+                                    Teksti ({layer.labelFontSize ?? 10.5} px)
+                                    <input
+                                      type="range"
+                                      min={8}
+                                      max={18}
+                                      step={0.5}
+                                      value={layer.labelFontSize ?? 10.5}
+                                      onChange={(e) =>
+                                        onUpdateLayer(layer.id, { labelFontSize: Number(e.target.value) })
+                                      }
+                                    />
+                                  </label>
+                                </div>
 
-                                    {(layer.points ?? []).some((p) => p.labelOffset) && (
-                                      <button
-                                        type="button"
-                                        className="btn-ghost compact full-width"
-                                        onClick={() =>
-                                          onUpdateLayer(layer.id, {
-                                            points: (layer.points ?? []).map((p) => ({
-                                              ...p,
-                                              labelOffset: undefined,
-                                            })),
-                                          })
-                                        }
-                                      >
-                                        <RotateCcw size={12} /> Palauta siirretyt nimet
-                                      </button>
-                                    )}
-                                  </>
+                                {(layer.points ?? []).some((p) => p.labelOffset) && (
+                                  <button
+                                    type="button"
+                                    className="btn-ghost compact full-width"
+                                    onClick={() =>
+                                      onUpdateLayer(layer.id, {
+                                        points: (layer.points ?? []).map((p) => ({
+                                          ...p,
+                                          labelOffset: undefined,
+                                        })),
+                                      })
+                                    }
+                                  >
+                                    <RotateCcw size={12} /> Palauta siirretyt nimet
+                                  </button>
                                 )}
                               </>
                             )}
