@@ -443,10 +443,13 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
   const hasLegend = Boolean(colorInfo || legendEntries.length > 0);
   const legendWidth = 268;
+  const maxLegendRows = 10;
+  const visibleLegendCount = Math.min(legendEntries.length, maxLegendRows);
+  const legendRowH = visibleLegendCount > 6 ? 18 : 20;
   const legendHeight =
     (colorInfo ? 64 : 0) +
-    (legendEntries.length > 0 ? Math.min(legendEntries.length, 6) * 20 + 18 : 0) +
-    (colorInfo && legendEntries.length > 0 ? 10 : 0);
+    (visibleLegendCount > 0 ? visibleLegendCount * legendRowH + 18 : 0) +
+    (colorInfo && visibleLegendCount > 0 ? 10 : 0);
 
   // Collect arrowhead marker definitions for arc layers with showArrows enabled
   const arrowDefs = useMemo(() => {
@@ -1205,10 +1208,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
 
               {legendEntries.length > 0 && (
                 <g transform={`translate(14, ${colorInfo ? 72 : 14})`}>
-                  {legendEntries.slice(0, 6).map((entry, idx) => {
+                  {legendEntries.slice(0, maxLegendRows).map((entry, idx) => {
                     const swColor = adaptColor(entry.color, theme.accent);
                     return (
-                      <g key={entry.id} transform={`translate(0, ${idx * 20})`}>
+                      <g key={entry.id} transform={`translate(0, ${idx * legendRowH})`}>
                         {entry.type === 'points' ? (
                           <circle cx={8} cy={7} r={5} fill={swColor} />
                         ) : entry.type === 'buffer' ? (

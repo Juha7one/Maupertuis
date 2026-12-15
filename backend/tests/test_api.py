@@ -157,7 +157,7 @@ def test_ai_negative_color_and_ski_profit_prompt():
 def test_ai_multi_ring_muurame_with_roads():
     rh = client.get("/api/health")
     assert rh.status_code == 200
-    assert rh.json().get("version") == "0.5.0"
+    assert rh.json().get("version") == "0.6.0"
 
     r = client.post(
         "/api/ai/generate",
@@ -189,5 +189,49 @@ def test_ai_multi_ring_muurame_with_roads():
     road_layers = [l for l in proj["layers"] if l["type"] == "lines"]
     assert len(road_layers) == 1
     assert len(road_layers[0]["geojson"]["features"]) >= 3
+
+
+def test_ai_followup_append_ski_resorts_inside_buffers():
+    # Step A: 4 rings (50/100/250/350 km) + Muurame roads
+    r_a = client.post(
+        "/api/ai/generate",
+        json={
+            "prompt": (
+                "Lisää Muurameen johtavat tiet sekä vaihdetaan väestötarkastelu neljään sädealueeseen "
+                "(50/100/250/350 km) käyttäen oikeaa Tilastokeskuksen ruutuaineistoa."
+            ),
+            "provider": "builtin",
+        },
+    )
+    assert r_a.status_code == 200
+    proj_a = r_a.json()["project"]
+    assert [ring["radiusKm"] for ring in proj_a["analysisSummary"]["rings"]] == [50, 100, 250, 350]
+    assert len([l for l in proj_a["layers"] if l["type"] == "buffer"]) == 4
+
+    # Step B: follow-up additive prompt inside the circles
+    r_b = client.post(
+        "/api/ai/generate",
+        json={
+            "prompt": "Lisää ympyröiden sisälle myös hiihtokeskukset",
+            "provider": "builtin",
+            "currentProject": proj_a,
+        },
+    )
+    assert r_b.status_code == 200
+    body_b = r_b.json()
+    proj_b = body_b["project"]
+    # Existing 4 circles, roads, theme, and analysisSummary must be preserved
+    assert proj_b["theme"] == "nordic-editorial"
+    assert len([l for l in proj_b["layers"] if l["type"] == "buffer"]) == 4
+    assert len([l for l in proj_b["layers"] if l["type"] == "lines"]) == 1
+    assert len(proj_b["analysisSummary"]["rings"]) == 4
+    # New ski resorts layer added & filtered strictly inside outer 350 km circle (< all 84 resorts)
+    ski_layers = [l for l in proj_b["layers"] if l["id"] == "ai-lipas-pts-4110"]
+    assert len(ski_layers) == 1
+    assert ski_layers[0]["color"] == "#0B7285"
+    ski_pts = ski_layers[0]["points"]
+    assert 10 <= len(ski_pts) < 84
+    assert "ympyröiden sisälle" in body_b["reply"]
+
 
 

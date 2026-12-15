@@ -7,6 +7,8 @@ import re
 from typing import Any, Optional
 
 import httpx
+from shapely.geometry import Point as ShapelyPoint, shape as shapely_shape
+from shapely.ops import unary_union
 
 from ..config import HTTP_TIMEOUT, USER_AGENT
 from ..presets import load_preset
@@ -96,15 +98,20 @@ Palauta AINOASTAAN validi JSON-objekti tässä muodossa:
   }
 }
 
+TÄRKEÄÄ KERROSTEN LISÄÄMISESTÄ NYKYISEEN KARTTAAN:
+- Jos käyttäjä pyytää LISÄÄMÄÄN uuden aineiston parhaillaan auki olevan kartan päälle (esim. "Lisää ympyröiden sisälle myös hiihtokeskukset" tai "Lisää karttaan uimahallit"), ÄLÄ käytä pelkkää "edit_current"-toimintoa! Käytä oikeaa datatoimintoa ("lipas", "prh", "custom_points", "custom_routes") ja aseta params-kenttään:
+  - "appendToCurrent": true  (säilyttää nykyisen kartan ympyrät, tiet ja kerrokset ja lisää uuden kerroksen niiden päälle!)
+  - "filterInsideBuffer": true  (jos käyttäjä pyytää kohteet nykyisten sädeympyröiden sisälle, suodattaa pisteet tarkasti ympyröiden sisään!)
+
 Käytettävissä olevat toiminnot (action + params):
 1. "tulli_uljas": Suomen ulkomaankauppa tuoteryhmittäin (Tulli Uljas API, aito viranomaisdata).
    params: { "cn": "0406", "year": 2024, "scope": "europe" | "world" }
    Esimerkkejä CN4-koodeista: 0406=juusto, 4407=sahatavara, 4802=paperi, 0901=kahvi, 2203=olut, 8703=henkilöautot, 0302=kala, 8517=puhelimet/verkkolaitteet, 7219=teräs, 2710=polttoaineet.
 2. "lipas": Suomen liikunta- ja ulkoilupaikat (LIPAS v2 API, aito data — sijainti, rinteet, hissit, korkeusero).
-   params: { "typeCode": 4110, "search": "" }
+   params: { "typeCode": 4110, "search": "", "appendToCurrent": false, "filterInsideBuffer": false }
    Tyyppikoodit: 4110=hiihtokeskukset, 3110=uimahallit, 2520=jäähallit, 1360=golfkentät, 204=laavut/kodat, 202=uimarannat, 1540=yleisurheilukentät, 4310=hyppyrimäet.
 3. "prh": Suomalaiset yritykset (PRH/YTJ API v3, aito data — nimi, Y-tunnus, kunta, toimiala; EI tilinpäätöslukuja!).
-   params: { "tol": "11050", "name": "", "location": "", "mode": "choropleth" | "points" }
+   params: { "tol": "11050", "name": "", "location": "", "mode": "choropleth" | "points", "appendToCurrent": false, "filterInsideBuffer": false }
    TOL-esimerkkejä: 11050=panimot, 62010=ohjelmistot, 56101=ravintolat, 10510=meijerit/juusto, 16100=sahat, 02200=puunkorjuu, 41200=rakentaminen.
 4. "radius_population": Yksi tai useampi samankeskinen metrimittainen säde + oikea 5x5 km väestöruutulaskenta (Tilastokeskus WFS) ja jokaiselle ympyrälle oma väestönumero, sekä valinnaisesti kohteeseen johtavat päämaantiet (Valtatiet).
    params: { "placeName": "Muurame", "radiiKm": [50, 100, 250], "includeRoads": true }
@@ -112,10 +119,10 @@ Käytettävissä olevat toiminnot (action + params):
 5. "preset": Valmiit rikkaat esimerkit.
    params: { "presetId": "kittila_flights | finland_ski_resorts | finland_logging_2025 | cheese_trade_2024 | jyvaskyla_350km | statfin_population_2025" }
 6. "custom_points": Jos aiheelle tai pyydetylle mittarille EI ole ilmaista rajapintaa (esim. yritysten/hiihtokeskusten LIIKEVOITTO, tulos, liikevaihto, kävijämäärä, suurimmat järvet, satamat), käytä tätä! Listaa kohteet ja arvot (myös negatiiviset luvut sallittu!); taustapalvelu geokoodaa ne automaattisesti. Aseta tarvittaessa style.layerColor (esim. "#1F6344") ja style.negativeColor (esim. "#C0392B"), ja kerro reply-tekstissä selkeästi, että ilmaisista rajapinnoista ei löydy tilinpäätöslukuja joten luvut ovat arvioita/luonnos, jota käyttäjä voi muokata Data-välilehdellä.
-   params: { "title": "...", "subtitle": "...", "basemap": "finland_maakunnat | europe | world", "unit": "t€", "points": [{"name": "Levi", "placeQuery": "Levi, Kittilä, Finland", "value": 4200}, {"name": "Esimerkki", "placeQuery": "...", "value": -150}] }
+   params: { "title": "...", "subtitle": "...", "basemap": "finland_maakunnat | europe | world", "unit": "t€", "appendToCurrent": false, "filterInsideBuffer": false, "points": [{"name": "Levi", "placeQuery": "Levi, Kittilä, Finland", "value": 4200}, {"name": "Esimerkki", "placeQuery": "...", "value": -150}] }
 7. "custom_routes": Reitti- tai lentokartta (esim. lennot Rovaniemelle tai laivareitit); taustapalvelu geokoodaa lähtö- ja kohdepaikat!
-   params: { "title": "...", "subtitle": "...", "basemap": "europe | world | finland_maakunnat", "unit": "vuoroa/vk", "routes": [{"fromName": "Lontoo", "fromQuery": "London, UK", "toName": "Rovaniemi", "toQuery": "Rovaniemi, Finland", "value": 10}] }
-8. "edit_current": Muokkaa vain parhaillaan auki olevan kartan tyyliä, kaarevuutta, nuolia, nimiä, teemaa, kuplan mittaria, negatiivisten arvojen väriä tai otsikoita (käytä "style"-kenttää!).
+   params: { "title": "...", "subtitle": "...", "basemap": "europe | world | finland_maakunnat", "unit": "vuoroa/vk", "appendToCurrent": false, "routes": [{"fromName": "Lontoo", "fromQuery": "London, UK", "toName": "Rovaniemi", "toQuery": "Rovaniemi, Finland", "value": 10}] }
+8. "edit_current": Muokkaa VAIN parhaillaan auki olevan kartan tyyliä, kaarevuutta, nuolia, nimiä, teemaa, kuplan mittaria, negatiivisten arvojen väriä tai otsikoita (käytä "style"-kenttää!).
 
 Jätä "style"-kenttään vain ne avaimet, joita pyyntö koskee. Jos käyttäjä pyytää kaartamaan viivoja ylöspäin, aseta arcCurvature negatiiviseksi (esim. -0.35), alaspäin positiiviseksi (0.35) tai suoraksi (0). Jos käyttäjä pyytää negatiivisille arvoille eri värin, aseta style.negativeColor (esim. "#C0392B") ja style.layerColor (esim. "#1F6344").
 """
@@ -244,10 +251,20 @@ def _summarize_current_project(current_project: Optional[dict[str, Any]]) -> str
         f"- {l.get('name')} (id={l.get('id')}, type={l.get('type')}, sizeField={l.get('sizeField', 'value')}, arcCurvature={l.get('arcCurvature')})"
         for l in current_project.get("layers", [])
     ]
+    summary = current_project.get("analysisSummary") or {}
+    ring_note = ""
+    if summary.get("placeName"):
+        rings = summary.get("rings") or []
+        if rings:
+            r_list = "/".join(str(r.get("radiusKm")) for r in rings)
+            ring_note = f"\nAktiiviset sädeympyrät: {summary.get('placeName')} ({r_list} km) — voit lisätä kohteita niiden sisälle parametrilla appendToCurrent: true, filterInsideBuffer: true."
+        elif summary.get("radiusKm"):
+            ring_note = f"\nAktiivinen sädeympyrä: {summary.get('placeName')} ({summary.get('radiusKm')} km) — voit lisätä kohteita sen sisälle parametrilla appendToCurrent: true, filterInsideBuffer: true."
     return (
         f"Nykyinen kartta:\n"
         f"Otsikko: {current_project.get('title')}\n"
-        f"Karttapohja: {current_project.get('basemap')}, Projektio: {current_project.get('projection')}, Teema: {current_project.get('theme')}\n"
+        f"Karttapohja: {current_project.get('basemap')}, Projektio: {current_project.get('projection')}, Teema: {current_project.get('theme')}"
+        f"{ring_note}\n"
         f"Kerrokset:\n" + ("\n".join(layers_desc) if layers_desc else "(tyhjä)")
     )
 
@@ -439,25 +456,187 @@ def _extract_finnish_place_name(prompt: str) -> str:
     return "Jyväskylä"
 
 
-def _builtin_parse_prompt(prompt: str) -> dict[str, Any]:
+def _has_buffer_layers(current_project: Optional[dict[str, Any]]) -> bool:
+    if not current_project:
+        return False
+    return any(
+        l.get("visible", True) and l.get("type") == "buffer" and l.get("geojson")
+        for l in current_project.get("layers", [])
+    )
+
+
+def _wants_append_to_current(text: str, current_project: Optional[dict[str, Any]]) -> bool:
+    if not current_project or not current_project.get("layers"):
+        return False
+    low = text.lower()
+    # Explicit replacement phrases disable append
+    if any(k in low for k in ("uusi kartta", "korvaa kartta", "tyhjennä", "aloita alusta")):
+        return False
+    return any(
+        k in low
+        for k in (
+            "lisää",
+            "lisätään",
+            "myös",
+            "päälle",
+            "nykyiseen",
+            "tähän karttaan",
+            "sama kartta",
+            "ympyröiden sisäll",
+            "ympyrän sisäll",
+            "säteen sisäll",
+            "säteiden sisäll",
+            "mukana",
+            "mukaan",
+            "add ",
+            "also",
+            "overlay",
+            "on top",
+        )
+    )
+
+
+def _wants_filter_inside_buffer(text: str, current_project: Optional[dict[str, Any]]) -> bool:
+    if not _has_buffer_layers(current_project):
+        return False
+    low = text.lower()
+    return any(
+        k in low
+        for k in (
+            "ympyröiden sisäll",
+            "ympyrän sisäll",
+            "ympyröihin",
+            "ympyrään",
+            "ympyröiden alue",
+            "säteen sisäll",
+            "säteiden sisäll",
+            "sisälle",
+            "sisään",
+            "sisällä",
+            "inside the circle",
+            "inside the ring",
+            "within the radius",
+        )
+    )
+
+
+def _filter_points_inside_buffers(
+    points: list[dict[str, Any]],
+    current_project: dict[str, Any],
+) -> tuple[list[dict[str, Any]], list[tuple[int, int]]]:
+    """Spatially filter WGS84 point dicts to those inside the current project's visible buffer circles."""
+    buf_polys: list[tuple[int, Any]] = []
+    for layer in current_project.get("layers", []):
+        if not layer.get("visible", True) or layer.get("type") != "buffer":
+            continue
+        gj = layer.get("geojson")
+        if not isinstance(gj, dict):
+            continue
+        geom = gj.get("geometry") if gj.get("type") == "Feature" else gj
+        if not geom:
+            continue
+        try:
+            poly = shapely_shape(geom)
+            r_km = int(round(float((gj.get("properties") or {}).get("radius_km") or 0)))
+            buf_polys.append((r_km, poly))
+        except Exception:
+            continue
+
+    if not buf_polys:
+        return points, []
+
+    buf_polys.sort(key=lambda item: item[0])
+    outer_poly = unary_union([poly for _, poly in buf_polys])
+
+    kept: list[dict[str, Any]] = []
+    ring_counts_map: dict[int, int] = {r: 0 for r, _ in buf_polys if r > 0}
+    for pt in points:
+        try:
+            sp = ShapelyPoint(float(pt["lon"]), float(pt["lat"]))
+        except (KeyError, TypeError, ValueError):
+            continue
+        if outer_poly.contains(sp):
+            kept.append(pt)
+            for r_km, poly in buf_polys:
+                if r_km > 0 and poly.contains(sp):
+                    ring_counts_map[r_km] += 1
+
+    ring_counts = sorted(ring_counts_map.items(), key=lambda x: x[0])
+    return kept, ring_counts
+
+
+def _merge_layers_into_project(
+    current_project: dict[str, Any],
+    new_layers: list[dict[str, Any]],
+    attribution: str = "",
+    filter_inside_buffer: bool = False,
+) -> tuple[dict[str, Any], list[tuple[int, int]], int, int]:
+    """Append new data layers onto an existing MapProject without wiping out circles, roads, or KPI summaries."""
+    proj = json.loads(json.dumps(current_project))
+    ring_counts: list[tuple[int, int]] = []
+    total_before = 0
+    total_after = 0
+
+    processed_layers: list[dict[str, Any]] = []
+    for lyr in new_layers:
+        cloned = json.loads(json.dumps(lyr))
+        if cloned.get("type") == "points" and isinstance(cloned.get("points"), list):
+            pts = cloned["points"]
+            total_before += len(pts)
+            if filter_inside_buffer and _has_buffer_layers(proj):
+                pts, r_counts = _filter_points_inside_buffers(pts, proj)
+                cloned["points"] = pts
+                if r_counts:
+                    ring_counts = r_counts
+                # Refresh layer display count in parentheses if present
+                base_name = re.sub(r"\s*\(\d+\)\s*$", "", str(cloned.get("name") or "Kohteet"))
+                cloned["name"] = f"{base_name} ({len(pts)})"
+                # Give overlaid points a crisp contrasting color on warm population-ring maps
+                if cloned.get("color") in (None, "#185A70", "#C45A32"):
+                    cloned["color"] = "#0B7285"
+            total_after += len(cloned["points"])
+        processed_layers.append(cloned)
+
+    new_ids = {l.get("id") for l in processed_layers}
+    existing = [l for l in proj.get("layers", []) if l.get("id") not in new_ids]
+
+    # Insert new layers right before any highlighted center pin (e.g. Muurame) so center pin stays crisp on top
+    center_idx = next(
+        (i for i, l in enumerate(existing) if str(l.get("id", "")).endswith("-center")),
+        len(existing),
+    )
+    proj["layers"] = existing[:center_idx] + processed_layers + existing[center_idx:]
+
+    if attribution:
+        cur_src = str(proj.get("source") or "").strip()
+        if attribution.lower() not in cur_src.lower():
+            proj["source"] = f"{cur_src}, {attribution}" if cur_src else f"Lähde: {attribution}"
+
+    return proj, ring_counts, total_before, total_after
+
+
+def _builtin_parse_prompt(
+    prompt: str,
+    current_project: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
     """Zero-key Finnish natural-language parser covering open-data tools and style/graphic edits."""
     low = prompt.lower().strip()
     style: dict[str, Any] = {}
 
-    # Detect theme keywords
-    if any(k in low for k in ("tumma", "yö", "dark", "midnight")):
+    # Detect theme keywords (use word boundaries for short tokens like 'yö' / 'mv' so 'myös' never matches!)
+    if re.search(r"\b(tumma\w*|yö|yöteema\w*|yötila\w*|dark|midnight)\b", low):
         style["theme"] = "midnight-slate"
         style["harmonizeLayers"] = True
     elif any(k in low for k in ("metsä", "luonto", "kanto", "vihreä teema", "forest")):
         style["theme"] = "nordic-forest"
         style["harmonizeLayers"] = True
-    elif any(k in low for k in ("terrakotta", "hiekka", "lämmin")):
+    elif any(k in low for k in ("terrakotta", "hiekka", "lämmin teema")):
         style["theme"] = "warm-terracotta"
         style["harmonizeLayers"] = True
-    elif any(k in low for k in ("mustavalko", "mv", "paino", "print")):
+    elif re.search(r"\b(mustavalko\w*|mv|painokelpoi\w*|print)\b", low):
         style["theme"] = "print-mono"
         style["harmonizeLayers"] = True
-    elif any(k in low for k in ("minimalist", "skandinaavi", "valkoinen")):
+    elif any(k in low for k in ("minimalist", "skandinaavi", "valkoinen teema")):
         style["theme"] = "scandi-minimal"
         style["harmonizeLayers"] = True
     elif "toimitus" in low:
@@ -589,6 +768,9 @@ def _builtin_parse_prompt(prompt: str) -> dict[str, Any]:
             },
         }
 
+    append_mode = _wants_append_to_current(prompt, current_project)
+    filter_buf = _wants_filter_inside_buffer(prompt, current_project)
+
     # 3. LIPAS sports & recreation
     lipas_keywords = [
         (("hiihtokesku", "laskettelu"), 4110, "Hiihto- ja laskettelukeskukset"),
@@ -601,11 +783,20 @@ def _builtin_parse_prompt(prompt: str) -> dict[str, Any]:
         (("hyppyrimä",), 4310, "Hyppyrimäet"),
     ]
     for kws, tcode, label in lipas_keywords:
-        if any(k in low for k in kws) and not style.get("pointSizeField") and not style.get("labelMode"):
+        if any(k in low for k in kws) and (append_mode or (not style.get("pointSizeField") and not style.get("labelMode"))):
             return {
-                "reply": f"Haetaan LIPAS-tietokannasta: {label}.",
+                "reply": (
+                    f"Lisätään nykyiseen karttaan LIPAS-tietokannasta: {label}."
+                    if append_mode
+                    else f"Haetaan LIPAS-tietokannasta: {label}."
+                ),
                 "action": "lipas",
-                "params": {"typeCode": tcode, "search": ""},
+                "params": {
+                    "typeCode": tcode,
+                    "search": "",
+                    "appendToCurrent": append_mode,
+                    "filterInsideBuffer": filter_buf,
+                },
                 "style": style,
             }
 
@@ -621,13 +812,36 @@ def _builtin_parse_prompt(prompt: str) -> dict[str, Any]:
     ]
     for kws, tol in prh_keywords:
         if any(k in low for k in kws):
-            mode = "points" if "kupla" in low or "piste" in low else "choropleth"
+            mode = "points" if (append_mode or "kupla" in low or "piste" in low) else "choropleth"
             return {
-                "reply": f"Haetaan PRH/YTJ-rekisteristä toimialan TOL {tol} yritykset.",
+                "reply": (
+                    f"Lisätään nykyiseen karttaan PRH/YTJ-rekisterin toimialan TOL {tol} yritykset."
+                    if append_mode
+                    else f"Haetaan PRH/YTJ-rekisteristä toimialan TOL {tol} yritykset."
+                ),
                 "action": "prh",
-                "params": {"tol": tol, "name": "", "location": "", "mode": mode},
+                "params": {
+                    "tol": tol,
+                    "name": "",
+                    "location": "",
+                    "mode": mode,
+                    "appendToCurrent": append_mode,
+                    "filterInsideBuffer": filter_buf,
+                },
                 "style": style,
             }
+
+    # 4b. Adding roads onto an already-open radius map (e.g. "Lisää vielä tiet tähän karttaan")
+    if append_mode and _wants_roads_from_text(prompt) and current_project and current_project.get("analysisSummary"):
+        summary = current_project["analysisSummary"]
+        place = str(summary.get("placeName") or _extract_finnish_place_name(prompt))
+        max_r = float(summary.get("radiusKm") or 250)
+        return {
+            "reply": f"Lisätään nykyiseen karttaan paikkakuntaan {place} johtavat päämaantiet.",
+            "action": "add_roads",
+            "params": {"placeName": place, "maxRadiusKm": max_r},
+            "style": style,
+        }
 
     # 5. Built-in presets by topic
     if any(k in low for k in ("hakkuu", "metsänhakkuu")):
@@ -886,37 +1100,61 @@ async def execute_ai_plan(
     elif action == "lipas":
         tcode = int(params.get("typeCode") or 4110)
         search = str(params.get("search") or "")
+        append_cur = bool(params.get("appendToCurrent")) and current_project is not None
+        filter_buf = bool(params.get("filterInsideBuffer"))
         res = await query_lipas_sites(type_code=tcode, search=search, limit=120)
-        project = {
-            "id": f"ai-lipas-{tcode}",
-            "title": f"{res['typeName']} Suomessa",
-            "subtitle": f"LIPAS-tietokannasta haetut {res['count']} aktiivista kohdetta",
-            "source": f"Lähteet: {res['attribution']}, Tilastokeskus",
-            "basemap": "finland_maakunnat",
-            "projection": "finland",
-            "theme": "nordic-editorial",
-            "liveData": True,
-            "layers": [
-                {
-                    "id": f"ai-lipas-pts-{tcode}",
-                    "type": "points",
-                    "name": f"{res['typeName']} ({res['count']})",
-                    "visible": True,
-                    "color": "#185A70",
-                    "sizeMode": res["sizeMode"],
-                    "showLabels": True,
-                    "unit": res["unit"],
-                    "points": res["points"],
-                }
-            ],
+        short_type = "Hiihtokeskukset" if tcode == 4110 else res["typeName"]
+        new_layer = {
+            "id": f"ai-lipas-pts-{tcode}",
+            "type": "points",
+            "name": f"{short_type} ({res['count']})",
+            "visible": True,
+            "color": "#0B7285" if append_cur else "#185A70",
+            "sizeMode": res["sizeMode"],
+            "pointScale": 0.85 if append_cur else 1.0,
+            "showLabels": True,
+            "labelMode": "auto",
+            "unit": res["unit"],
+            "points": res["points"],
         }
-        steps_done.append(f"LIPAS v2: {res['count']} kohdetta ({res['typeName']})")
+        if append_cur and current_project is not None:
+            project, ring_counts, before_n, after_n = _merge_layers_into_project(
+                current_project,
+                [new_layer],
+                attribution=res["attribution"],
+                filter_inside_buffer=filter_buf,
+            )
+            if filter_buf and ring_counts:
+                rc_str = " · ".join(f"{r} km: {c} kpl" for r, c in ring_counts)
+                reply = (
+                    f"Lisätty {after_n} kohdetta ({res['typeName']}, LIPAS v2) ympyröiden sisälle "
+                    f"({rc_str}). Nykyiset sädeympyrät ja tiet säilytettiin."
+                )
+                steps_done.append(f"LIPAS v2: {after_n}/{before_n} kohdetta ympyröiden sisällä")
+            else:
+                reply = f"Lisätty kerros '{new_layer['name']}' (LIPAS v2) nykyisen kartan päälle."
+                steps_done.append(f"LIPAS v2: +{after_n} kohdetta ({res['typeName']})")
+        else:
+            project = {
+                "id": f"ai-lipas-{tcode}",
+                "title": f"{res['typeName']} Suomessa",
+                "subtitle": f"LIPAS-tietokannasta haetut {res['count']} aktiivista kohdetta",
+                "source": f"Lähteet: {res['attribution']}, Tilastokeskus",
+                "basemap": "finland_maakunnat",
+                "projection": "finland",
+                "theme": "nordic-editorial",
+                "liveData": True,
+                "layers": [new_layer],
+            }
+            steps_done.append(f"LIPAS v2: {res['count']} kohdetta ({res['typeName']})")
 
     elif action == "prh":
         tol = str(params.get("tol") or "")
         name = str(params.get("name") or "")
         location = str(params.get("location") or "")
-        mode = "points" if str(params.get("mode", "choropleth")) == "points" else "choropleth"
+        append_cur = bool(params.get("appendToCurrent")) and current_project is not None
+        filter_buf = bool(params.get("filterInsideBuffer"))
+        mode = "points" if (append_cur or str(params.get("mode", "choropleth")) == "points") else "choropleth"
         res = await search_prh_companies(name=name, location=location, main_business_line=tol)
         layers = (
             [
@@ -936,9 +1174,9 @@ async def execute_ai_plan(
                 {
                     "id": "ai-prh-pts",
                     "type": "points",
-                    "name": f"Yrityskeskittymät ({res['queryLabel']})",
+                    "name": f"Yritykset ({res['queryLabel']})",
                     "visible": True,
-                    "color": "#C45A32",
+                    "color": "#0B7285" if append_cur else "#C45A32",
                     "sizeMode": "proportional",
                     "showLabels": True,
                     "unit": "yritystä",
@@ -946,18 +1184,61 @@ async def execute_ai_plan(
                 }
             ]
         )
-        project = {
-            "id": "ai-prh",
-            "title": f"Yritykset Suomessa — {res['queryLabel']}",
-            "subtitle": f"PRH/YTJ: {res['totalResults']:,} yritystä (kartalla {res['sampledCount']} yritystä, {res['matchedMunicipalities']} kuntaa)".replace(",", " "),
-            "source": f"Lähteet: {res['attribution']}, Tilastokeskus",
-            "basemap": "finland_kunnat",
-            "projection": "finland",
-            "theme": "nordic-editorial",
-            "liveData": True,
-            "layers": layers,
+        if append_cur and current_project is not None:
+            project, ring_counts, before_n, after_n = _merge_layers_into_project(
+                current_project,
+                layers,
+                attribution=res["attribution"],
+                filter_inside_buffer=filter_buf,
+            )
+            if filter_buf and ring_counts:
+                rc_str = " · ".join(f"{r} km: {c} kuntaa" for r, c in ring_counts)
+                reply = f"Lisätty PRH/YTJ-yrityskeskittymät ({res['queryLabel']}) ympyröiden sisälle ({rc_str})."
+            else:
+                reply = f"Lisätty PRH/YTJ-yritykset ({res['queryLabel']}) nykyisen kartan päälle."
+            steps_done.append(f"PRH/YTJ: +{after_n} pistettä ({res['queryLabel']})")
+        else:
+            project = {
+                "id": "ai-prh",
+                "title": f"Yritykset Suomessa — {res['queryLabel']}",
+                "subtitle": f"PRH/YTJ: {res['totalResults']:,} yritystä (kartalla {res['sampledCount']} yritystä, {res['matchedMunicipalities']} kuntaa)".replace(",", " "),
+                "source": f"Lähteet: {res['attribution']}, Tilastokeskus",
+                "basemap": "finland_kunnat",
+                "projection": "finland",
+                "theme": "nordic-editorial",
+                "liveData": True,
+                "layers": layers,
+            }
+            steps_done.append(f"PRH/YTJ: {res['sampledCount']} yritystä, {res['matchedMunicipalities']} kuntaa")
+
+    elif action == "add_roads" and current_project is not None:
+        place_name = str(params.get("placeName") or (current_project.get("analysisSummary") or {}).get("placeName") or "Jyväskylä")
+        max_r = float(params.get("maxRadiusKm") or (current_project.get("analysisSummary") or {}).get("radiusKm") or 250)
+        hits = await geocode_place(place_name, country_codes="fi")
+        if not hits:
+            raise ValueError(f"Paikkaa '{place_name}' ei löytynyt geokoodauksella.")
+        lon, lat = hits[0]["lon"], hits[0]["lat"]
+        clean_name = hits[0]["name"] or place_name
+        road_data = get_roads_leading_to(lon, lat, clean_name, max_radius_km=max_r)
+        road_layer = {
+            "id": "ai-radius-roads",
+            "type": "lines",
+            "name": road_data["layerName"],
+            "visible": True,
+            "color": "#2C3E50",
+            "strokeWidth": 2.0,
+            "dashArray": "none",
+            "opacity": 0.88,
+            "geojson": road_data["geojson"],
         }
-        steps_done.append(f"PRH/YTJ: {res['sampledCount']} yritystä, {res['matchedMunicipalities']} kuntaa")
+        project, _, _, _ = _merge_layers_into_project(
+            current_project,
+            [road_layer],
+            attribution=road_data["attribution"],
+            filter_inside_buffer=False,
+        )
+        reply = f"Lisätty nykyiseen karttaan paikkakuntaan {clean_name} johtavat {road_data['layerName']}."
+        steps_done.append(road_data["layerName"])
 
     elif action == "radius_population":
         place_name = str(params.get("placeName") or "Jyväskylä")
@@ -1162,31 +1443,41 @@ async def execute_ai_plan(
                     "showLabel": True,
                 })
         neg_color = style.get("negativeColor") or ("#C0392B" if has_neg else None)
-        pos_color = style.get("layerColor") or ("#1F6344" if has_neg else "#185A70")
-        project = {
-            "id": "ai-custom-points",
-            "title": str(params.get("title") or "Tekoälyn luoma pistekartta"),
-            "subtitle": str(params.get("subtitle") or "Alustava aineisto — tarkista ja muokkaa Data-välilehdellä"),
-            "source": "Lähde: Tekoälyn koostama luonnos (tarkista Data-välilehdellä), OSM Nominatim",
-            "basemap": bm,
-            "projection": "finland" if bm.startswith("finland") else ("europe" if bm == "europe" else "equalEarth"),
-            "theme": "nordic-editorial",
-            "layers": [
-                {
-                    "id": "ai-pts",
-                    "type": "points",
-                    "name": str(params.get("title") or "Kohteet")[:36],
-                    "visible": True,
-                    "color": pos_color,
-                    "negativeColor": neg_color,
-                    "sizeMode": "proportional",
-                    "showLabels": True,
-                    "unit": str(params.get("unit") or ""),
-                    "points": pts,
-                }
-            ],
+        pos_color = style.get("layerColor") or ("#1F6344" if has_neg else "#0B7285")
+        pts_layer = {
+            "id": "ai-pts",
+            "type": "points",
+            "name": str(params.get("title") or "Kohteet")[:36],
+            "visible": True,
+            "color": pos_color,
+            "negativeColor": neg_color,
+            "sizeMode": "proportional",
+            "showLabels": True,
+            "unit": str(params.get("unit") or ""),
+            "points": pts,
         }
-        steps_done.append(f"Geokoodattu {len(pts)} kohdetta (OSM Nominatim)")
+        append_cur = bool(params.get("appendToCurrent")) and current_project is not None
+        filter_buf = bool(params.get("filterInsideBuffer"))
+        if append_cur and current_project is not None:
+            project, _, _, after_n = _merge_layers_into_project(
+                current_project,
+                [pts_layer],
+                attribution="OSM Nominatim",
+                filter_inside_buffer=filter_buf,
+            )
+            steps_done.append(f"Lisätty {after_n} kohdetta nykyisen kartan päälle")
+        else:
+            project = {
+                "id": "ai-custom-points",
+                "title": str(params.get("title") or "Tekoälyn luoma pistekartta"),
+                "subtitle": str(params.get("subtitle") or "Alustava aineisto — tarkista ja muokkaa Data-välilehdellä"),
+                "source": "Lähde: Tekoälyn koostama luonnos (tarkista Data-välilehdellä), OSM Nominatim",
+                "basemap": bm,
+                "projection": "finland" if bm.startswith("finland") else ("europe" if bm == "europe" else "equalEarth"),
+                "theme": "nordic-editorial",
+                "layers": [pts_layer],
+            }
+            steps_done.append(f"Geokoodattu {len(pts)} kohdetta (OSM Nominatim)")
         if neg_color:
             steps_done.append("Negatiivisten arvojen korostusväri käytössä")
 
@@ -1215,42 +1506,53 @@ async def execute_ai_plan(
                 })
                 pts_map.setdefault(fn, {"name": fn, "lon": fh[0]["lon"], "lat": fh[0]["lat"], "value": val, "showLabel": True})
                 pts_map.setdefault(tn, {"name": tn, "lon": th[0]["lon"], "lat": th[0]["lat"], "value": val, "highlight": True, "showLabel": True})
-        project = {
-            "id": "ai-custom-routes",
-            "title": str(params.get("title") or "Tekoälyn luoma reittikartta"),
-            "subtitle": str(params.get("subtitle") or "Alustava aineisto — tarkista ja muokkaa Data-välilehdellä"),
-            "source": "Lähde: Tekoälyn koostama luonnos (tarkista Data-välilehdellä), OSM Nominatim",
-            "basemap": bm,
-            "projection": "finland" if bm.startswith("finland") else ("europe" if bm == "europe" else "equalEarth"),
-            "theme": "nordic-editorial",
-            "layers": [
-                {
-                    "id": "ai-arcs",
-                    "type": "arcs",
-                    "name": "Reitit",
-                    "visible": True,
-                    "color": "#0F5C78",
-                    "opacity": 0.88,
-                    "arcCurvature": -0.32,
-                    "arcWidthMode": "proportional",
-                    "arcMaxWidth": 5.5,
-                    "showArrows": True,
-                    "unit": str(params.get("unit") or ""),
-                    "arcs": arcs,
-                },
-                {
-                    "id": "ai-route-pts",
-                    "type": "points",
-                    "name": "Kaupungit",
-                    "visible": True,
-                    "color": "#C85A32",
-                    "sizeMode": "fixed",
-                    "showLabels": True,
-                    "points": list(pts_map.values()),
-                },
-            ],
-        }
-        steps_done.append(f"Geokoodattu {len(arcs)} reittiä (OSM Nominatim)")
+        route_layers = [
+            {
+                "id": "ai-arcs",
+                "type": "arcs",
+                "name": "Reitit",
+                "visible": True,
+                "color": "#0F5C78",
+                "opacity": 0.88,
+                "arcCurvature": -0.32,
+                "arcWidthMode": "proportional",
+                "arcMaxWidth": 5.5,
+                "showArrows": True,
+                "unit": str(params.get("unit") or ""),
+                "arcs": arcs,
+            },
+            {
+                "id": "ai-route-pts",
+                "type": "points",
+                "name": "Kaupungit",
+                "visible": True,
+                "color": "#C85A32",
+                "sizeMode": "fixed",
+                "showLabels": True,
+                "points": list(pts_map.values()),
+            },
+        ]
+        append_cur = bool(params.get("appendToCurrent")) and current_project is not None
+        if append_cur and current_project is not None:
+            project, _, _, _ = _merge_layers_into_project(
+                current_project,
+                [route_layers[0]],
+                attribution="OSM Nominatim",
+                filter_inside_buffer=False,
+            )
+            steps_done.append(f"Lisätty {len(arcs)} reittiä nykyisen kartan päälle")
+        else:
+            project = {
+                "id": "ai-custom-routes",
+                "title": str(params.get("title") or "Tekoälyn luoma reittikartta"),
+                "subtitle": str(params.get("subtitle") or "Alustava aineisto — tarkista ja muokkaa Data-välilehdellä"),
+                "source": "Lähde: Tekoälyn koostama luonnos (tarkista Data-välilehdellä), OSM Nominatim",
+                "basemap": bm,
+                "projection": "finland" if bm.startswith("finland") else ("europe" if bm == "europe" else "equalEarth"),
+                "theme": "nordic-editorial",
+                "layers": route_layers,
+            }
+            steps_done.append(f"Geokoodattu {len(arcs)} reittiä (OSM Nominatim)")
 
     else:
         # edit_current
@@ -1260,9 +1562,14 @@ async def execute_ai_plan(
                 steps_done.append("Muokattu nykyisen kartan asetuksia")
 
     if project is not None and style:
-        project = _apply_style_patch(project, style)
-        if style.get("theme"):
-            steps_done.append(f"Teema: {style['theme']}")
+        # When appending a new data layer onto an existing map, avoid recoloring unrelated existing layers unless user explicitly changed theme/style
+        eff_style = dict(style)
+        if params.get("appendToCurrent"):
+            eff_style.pop("layerColor", None)
+        if eff_style:
+            project = _apply_style_patch(project, eff_style)
+            if eff_style.get("theme"):
+                steps_done.append(f"Teema: {eff_style['theme']}")
 
     return {
         "reply": reply,
@@ -1287,7 +1594,7 @@ async def run_ai_prompt(
         raise ValueError("Kirjoita pyyntö kartan luomiseksi tai muokkaamiseksi.")
 
     prov = provider.strip().lower()
-    eff_model = (model or "").strip() or DEFAULT_MODELS.get(prov, "gemini-2.5-flash")
+    eff_model = (model or "").strip() or DEFAULT_MODELS.get(prov, "gemini-3.8-flash")
     context = _summarize_current_project(current_project)
 
     # Resolve user-supplied key first (BYOK), then optional local server env fallback
@@ -1308,9 +1615,16 @@ async def run_ai_prompt(
             raise ValueError("Claude vaatii API-avaimen (syötä oma avain asetuksiin tai aseta ANTHROPIC_API_KEY).")
         plan = await _call_anthropic(clean_prompt, context, eff_key, eff_model)
     else:
-        plan = _builtin_parse_prompt(clean_prompt)
+        plan = _builtin_parse_prompt(clean_prompt, current_project=current_project)
 
-    # Safety-net enrichment: if any LLM selected radius_population but omitted explicit multi-radii or roads from the prompt
+    # Safety-net 1: if a cloud LLM emitted edit_current for a concrete data-overlay request (e.g. "Lisää ympyröiden sisälle hiihtokeskukset"), rescue via built-in tool matcher while keeping any style tweaks
+    if plan.get("action") == "edit_current":
+        fallback_plan = _builtin_parse_prompt(clean_prompt, current_project=current_project)
+        if fallback_plan.get("action") != "edit_current":
+            merged_style = {**(fallback_plan.get("style") or {}), **(plan.get("style") or {})}
+            plan = {**fallback_plan, "style": merged_style}
+
+    # Safety-net 2: enrich radius_population plans with explicit multi-radii or roads from the prompt
     if plan.get("action") == "radius_population":
         p_params = plan.setdefault("params", {})
         prompt_radii = _extract_radii_from_text(clean_prompt)
@@ -1318,6 +1632,18 @@ async def run_ai_prompt(
             p_params["radiiKm"] = prompt_radii
         if _wants_roads_from_text(clean_prompt) and p_params.get("includeRoads") is not False:
             p_params["includeRoads"] = True
+
+    # Safety-net 3: enrich overlay data actions when the user clearly asked to ADD layers to the open map / inside circles
+    if plan.get("action") in ("lipas", "lipas_custom_metric", "prh", "custom_points", "custom_routes") and current_project:
+        p_params = plan.setdefault("params", {})
+        if _wants_filter_inside_buffer(clean_prompt, current_project):
+            if p_params.get("filterInsideBuffer") is not False:
+                p_params["filterInsideBuffer"] = True
+            if p_params.get("appendToCurrent") is not False:
+                p_params["appendToCurrent"] = True
+        elif _wants_append_to_current(clean_prompt, current_project):
+            if p_params.get("appendToCurrent") is not False:
+                p_params["appendToCurrent"] = True
 
     result = await execute_ai_plan(plan, current_project=current_project)
     result["providerUsed"] = prov
